@@ -12,7 +12,7 @@ import {
   Clock,
   Download
 } from 'lucide-react';
-import { Company } from '@/types/database.types';
+import { Company, EffectiveCompanyContractResolution } from '@/types/database.types';
 
 export default async function CompanyTicketsPage() {
   const supabase = await createClient();
@@ -31,6 +31,15 @@ export default async function CompanyTicketsPage() {
 
   const company = (linkData?.companies as unknown) as Company | undefined;
   const companyDisplayName = company?.trade_name || company?.business_name || 'Cuenta Corporativa';
+
+  let contractResolution: EffectiveCompanyContractResolution | null = null;
+  if (company?.id) {
+    const { data: resRows } = await supabase.rpc('resolve_effective_company_contract', {
+      p_company_id: company.id,
+    });
+    contractResolution = (Array.isArray(resRows) ? resRows[0] : resRows) as EffectiveCompanyContractResolution | null;
+  }
+  const ticketAllowed = Boolean(contractResolution?.ticket_allowed);
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#0F172A]">
@@ -76,12 +85,20 @@ export default async function CompanyTicketsPage() {
               Estado de Modalidad Ticket
             </span>
             <div className="flex items-center gap-3">
-              {company?.uses_ticket_contract ? (
+              {ticketAllowed ? (
                 <>
                   <CheckCircle2 className="w-6 h-6 text-emerald-400 flex-shrink-0" />
                   <div>
-                    <span className="text-sm font-bold text-white block">Convenio de Tickets Habilitado</span>
-                    <span className="text-xs text-slate-400">Su empresa puede recibir vales corporativos digitales.</span>
+                    <span className="text-sm font-bold text-white block">
+                      {contractResolution?.contract_source === 'INHERITED'
+                        ? 'Convenio Heredado de Matriz Habilitado'
+                        : 'Convenio de Tickets Habilitado'}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      {contractResolution?.contract_status === 'expired_operative'
+                        ? 'Operando bajo prórroga operativa activa.'
+                        : 'Su empresa puede recibir vales corporativos digitales.'}
+                    </span>
                   </div>
                 </>
               ) : (

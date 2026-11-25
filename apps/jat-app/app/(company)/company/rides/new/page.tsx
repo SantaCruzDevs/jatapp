@@ -26,6 +26,7 @@ export default async function CompanyNewRidePage() {
   const {
     company,
     activeContract,
+    contractResolution,
     ticketAllowed,
     contacts,
     userProfile,
@@ -93,6 +94,7 @@ export default async function CompanyNewRidePage() {
         <CorporateRideRequestForm
           company={company}
           activeContract={activeContract}
+          contractResolution={contractResolution}
           ticketAllowed={ticketAllowed}
           contacts={contacts}
           userProfile={userProfile}

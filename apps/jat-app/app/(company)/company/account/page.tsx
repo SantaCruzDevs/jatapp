@@ -18,7 +18,7 @@ import {
   ChevronRight,
   PlusCircle
 } from 'lucide-react';
-import { Company } from '@/types/database.types';
+import { Company, EffectiveCompanyContractResolution } from '@/types/database.types';
 
 export default async function CompanyAccountPortalPage() {
   const supabase = await createClient();
@@ -37,6 +37,15 @@ export default async function CompanyAccountPortalPage() {
 
   const company = (linkData?.companies as unknown) as Company | undefined;
   const companyDisplayName = company?.trade_name || company?.business_name || 'Cuenta Corporativa';
+
+  let contractResolution: EffectiveCompanyContractResolution | null = null;
+  if (company?.id) {
+    const { data: resRows } = await supabase.rpc('resolve_effective_company_contract', {
+      p_company_id: company.id,
+    });
+    contractResolution = (Array.isArray(resRows) ? resRows[0] : resRows) as EffectiveCompanyContractResolution | null;
+  }
+  const ticketAllowed = Boolean(contractResolution?.ticket_allowed);
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#0F172A]">
@@ -83,11 +92,15 @@ export default async function CompanyAccountPortalPage() {
               <FileCheck2 className="w-4 h-4 text-[#FDDE12]" />
             </div>
             <div className="text-lg font-bold text-white font-heading">
-              {company?.uses_ticket_contract ? 'Vales / Tickets' : 'Efectivo / QR'}
+              {ticketAllowed ? 'Vales / Tickets' : 'Efectivo / QR'}
             </div>
             <p className="text-[11px] text-slate-400">
-              {company?.uses_ticket_contract
-                ? 'Empresa habilitada para carreras con modalidad de crédito ticket.'
+              {ticketAllowed
+                ? contractResolution?.contract_source === 'INHERITED'
+                  ? `Habilitado mediante convenio heredado de matriz (${contractResolution.contract_number || 'Activo'}).`
+                  : contractResolution?.contract_status === 'expired_operative'
+                  ? 'Habilitado bajo prórroga operativa activa.'
+                  : 'Empresa habilitada para carreras con modalidad de crédito ticket.'
                 : 'Servicios abonados al contado mediante efectivo o código QR.'}
             </p>
           </div>

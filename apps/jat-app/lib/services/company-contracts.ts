@@ -4,6 +4,7 @@ import {
   CompanyContractStatus,
   ContractHolderType,
   ContractNitSource,
+  EffectiveCompanyContractResolution,
 } from '@/types/database.types';
 
 export interface CreateCompanyContractPayload {
@@ -23,74 +24,55 @@ export interface CreateCompanyContractPayload {
 }
 
 /**
- * Evaluates and returns the current operational contract for a company.
- * Semiautomatic Lifecycle:
- * 1. Checks if an 'active' contract exists and is within valid date range.
- * 2. If an 'active' contract has expired (end_date < today), normalizes it to 'expired'.
- * 3. If no active contract exists, checks for a 'draft' contract whose start_date <= today.
- * 4. Semiautomatically activates valid 'draft' contract ('draft' -> 'active') if start_date has arrived.
+ * Canonical contract resolution via PostgreSQL resolve_effective_company_contract.
+ * Evaluates in America/La_Paz timezone, supports Matrix -> Branch inheritance
+ * and expired_operative continuity without mutating historical records.
+ */
+export async function resolveEffectiveCompanyContract(
+  companyId: string,
+  asOfDate?: string
+): Promise<EffectiveCompanyContractResolution | null> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase.rpc('resolve_effective_company_contract', {
+    p_company_id: companyId,
+    p_as_of_date: asOfDate || null,
+  });
+
+  if (error) {
+    console.error('Error in resolveEffectiveCompanyContract:', error);
+    return null;
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  return (row as EffectiveCompanyContractResolution) || null;
+}
+
+/**
+ * Returns the operational contract resolved by the canonical SQL engine.
+ * Preserves expired_operative and inherited contracts without destructive client mutations.
  */
 export async function getOperationalCompanyContract(
   companyId: string
 ): Promise<CompanyContract | null> {
   const supabase = createBrowserClient();
-  const todayStr = new Date().toISOString().split('T')[0];
 
   try {
-    // 1. Fetch all non-cancelled/replaced contracts for this company
-    const { data: contracts, error } = await supabase
-      .from('company_contracts')
-      .select('*')
-      .eq('company_id', companyId)
-      .in('status', ['active', 'draft'])
-      .order('start_date', { ascending: true });
-
-    if (error || !contracts || contracts.length === 0) {
+    const resolved = await resolveEffectiveCompanyContract(companyId);
+    if (!resolved || !resolved.ticket_allowed || !resolved.contract_id) {
       return null;
     }
 
-    // 2. Check current 'active' contract
-    const activeContract = contracts.find((c) => c.status === 'active');
-    if (activeContract) {
-      const startOk = !activeContract.start_date || activeContract.start_date <= todayStr;
-      const endOk = !activeContract.end_date || activeContract.end_date >= todayStr;
+    const { data: contract, error } = await supabase
+      .from('company_contracts')
+      .select('*')
+      .eq('id', resolved.contract_id)
+      .maybeSingle();
 
-      if (startOk && endOk) {
-        return activeContract as CompanyContract;
-      }
-
-      // If active contract has passed end_date -> mark as expired
-      if (activeContract.end_date && activeContract.end_date < todayStr) {
-        await supabase
-          .from('company_contracts')
-          .update({ status: 'expired', updated_at: new Date().toISOString() })
-          .eq('id', activeContract.id);
-      }
+    if (error || !contract) {
+      return null;
     }
 
-    // 3. Semiautomatic activation of scheduled 'draft' contracts whose start_date has arrived
-    const pendingDraft = contracts.find(
-      (c) =>
-        c.status === 'draft' &&
-        c.start_date &&
-        c.start_date <= todayStr &&
-        (!c.end_date || c.end_date >= todayStr)
-    );
-
-    if (pendingDraft) {
-      const { data: activated, error: activateErr } = await supabase
-        .from('company_contracts')
-        .update({ status: 'active', updated_at: new Date().toISOString() })
-        .eq('id', pendingDraft.id)
-        .select()
-        .single();
-
-      if (!activateErr && activated) {
-        return activated as CompanyContract;
-      }
-    }
-
-    return null;
+    return contract as CompanyContract;
   } catch (err) {
     console.error('Error in getOperationalCompanyContract:', err);
     return null;

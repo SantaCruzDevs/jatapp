@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { CompanyContract } from '@/types/database.types';
-import { getContractPdfSignedUrl } from '@/lib/services/company-contracts';
+import { CompanyContract, EffectiveCompanyContractResolution } from '@/types/database.types';
+import { getContractPdfSignedUrl, resolveEffectiveCompanyContract } from '@/lib/services/company-contracts';
 import { 
   FileText, 
   CheckCircle2, 
@@ -33,6 +33,7 @@ export default function CompanyContractsTab({
   canManage = false,
 }: CompanyContractsTabProps) {
   const [contracts, setContracts] = useState<CompanyContract[]>([]);
+  const [effectiveResolution, setEffectiveResolution] = useState<EffectiveCompanyContractResolution | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const canAddContract = canManage;
@@ -43,14 +44,18 @@ export default function CompanyContractsTab({
     setErrorMsg(null);
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
-        .from('company_contracts')
-        .select('*')
-        .eq('company_id', companyId)
-        .order('created_at', { ascending: false });
+      const [{ data, error }, resolution] = await Promise.all([
+        supabase
+          .from('company_contracts')
+          .select('*')
+          .eq('company_id', companyId)
+          .order('created_at', { ascending: false }),
+        resolveEffectiveCompanyContract(companyId),
+      ]);
 
       if (error) throw error;
       setContracts((data as CompanyContract[]) || []);
+      setEffectiveResolution(resolution);
     } catch (err: unknown) {
       const error = err as Error;
       setErrorMsg(error.message || 'Error al cargar contratos corporativos');
@@ -163,6 +168,23 @@ export default function CompanyContractsTab({
           </span>
         </div>
       </div>
+
+      {/* Effective Canonical Resolution Banner (Inherited or Operational Extension) */}
+      {!loading && !errorMsg && effectiveResolution && (effectiveResolution.contract_source === 'INHERITED' || effectiveResolution.contract_status === 'expired_operative') && (
+        <div className="p-3.5 bg-indigo-500/10 border border-indigo-500/30 rounded-xl text-xs text-indigo-200 flex items-center justify-between gap-3">
+          <div>
+            <span className="font-bold uppercase tracking-wider text-[10px] text-indigo-300 block">
+              {effectiveResolution.contract_source === 'INHERITED'
+                ? 'Contrato Heredado de Matriz'
+                : 'Prórroga Operativa Activa'}
+            </span>
+            <p className="text-slate-300 mt-0.5">{effectiveResolution.warning_message}</p>
+          </div>
+          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 flex-shrink-0">
+            {effectiveResolution.contract_source}
+          </span>
+        </div>
+      )}
 
       {/* Active Contract Alert Box */}
       {!loading && !errorMsg && contracts.length > 0 && (

@@ -11,11 +11,13 @@ import {
   PaymentMethod,
   CompanyDestination,
   CompanyFavoriteDriver,
+  EffectiveCompanyContractResolution,
 } from '@/types/database.types';
 
 export interface CorporatePortalContext {
   company: Company;
   activeContract: CompanyContract | null;
+  contractResolution: EffectiveCompanyContractResolution | null;
   ticketAllowed: boolean;
   contacts: Customer[];
   userProfile: Profile;
@@ -114,7 +116,6 @@ export async function getCorporatePortalContext(
 ): Promise<CorporatePortalContext | null> {
   const supabase = await createServerClient();
   const admin = getAdminClient();
-  const todayStr = new Date().toISOString().split('T')[0];
 
   // 1. Fetch user profile
   const { data: profile } = await supabase
@@ -136,23 +137,29 @@ export async function getCorporatePortalContext(
 
   const company = (linkData.companies as unknown) as Company;
 
-  // 3. Check active contract for ticket eligibility
-  const { data: contracts } = await supabase
-    .from('company_contracts')
-    .select('*')
-    .eq('company_id', company.id)
-    .eq('status', 'active');
+  // 3. Canonical contract resolution (America/La_Paz, Matrix -> Branch inheritance, expired_operative)
+  const { data: contractResRows, error: contractResErr } = await supabase.rpc(
+    'resolve_effective_company_contract',
+    { p_company_id: company.id }
+  );
+  if (contractResErr) {
+    console.error('Error in resolve_effective_company_contract:', contractResErr);
+  }
+  const contractResolution = (
+    Array.isArray(contractResRows) ? contractResRows[0] : contractResRows
+  ) as EffectiveCompanyContractResolution | null;
 
   let activeContract: CompanyContract | null = null;
-  if (contracts && contracts.length > 0) {
-    activeContract = (contracts.find((c) => {
-      const startOk = !c.start_date || c.start_date <= todayStr;
-      const endOk = !c.end_date || c.end_date >= todayStr;
-      return startOk && endOk;
-    }) as unknown) as CompanyContract || null;
+  if (contractResolution?.ticket_allowed && contractResolution.contract_id) {
+    const { data: contractRow } = await admin
+      .from('company_contracts')
+      .select('*')
+      .eq('id', contractResolution.contract_id)
+      .maybeSingle();
+    activeContract = (contractRow as unknown as CompanyContract) || null;
   }
 
-  const ticketAllowed = Boolean(company.uses_ticket_contract && activeContract);
+  const ticketAllowed = Boolean(contractResolution?.ticket_allowed);
 
   // 4. Fetch registered contacts of this company
   const { data: contactsData } = await supabase
@@ -162,13 +169,14 @@ export async function getCorporatePortalContext(
     .eq('is_active', true)
     .order('full_name', { ascending: true });
 
-  // 5. Fetch active company contractual destinations (company_destinations)
-  const { data: destinationsData } = await admin
-    .from('company_destinations')
-    .select('*')
-    .eq('company_id', company.id)
-    .eq('is_active', true)
-    .order('label', { ascending: true });
+  // 5. Canonical corporate tariff resolution (OWN > INHERITED)
+  const { data: destinationsData, error: destErr } = await supabase.rpc(
+    'resolve_effective_company_destinations',
+    { p_company_id: company.id }
+  );
+  if (destErr) {
+    console.error('Error in resolve_effective_company_destinations:', destErr);
+  }
 
   // 6. Fetch favorite drivers if enabled by company policy
   const favoriteDriversEnabled = Boolean(company.favorite_drivers_enabled);
@@ -205,6 +213,7 @@ export async function getCorporatePortalContext(
   return {
     company,
     activeContract,
+    contractResolution: contractResolution || null,
     ticketAllowed,
     contacts: (contactsData || []) as Customer[],
     userProfile: profile as Profile,
@@ -236,7 +245,7 @@ export async function createCorporateRide(
       return { ride: null, error: 'Usuario no vinculado a una empresa autorizada.' };
     }
 
-    const { company, activeContract, ticketAllowed, destinations, favoriteDriversEnabled } = context;
+    const { company, activeContract, contractResolution, ticketAllowed, favoriteDriversEnabled } = context;
 
     if (company.status !== 'active') {
       return {
@@ -322,68 +331,68 @@ export async function createCorporateRide(
       };
     }
 
-    if (paymentMethod === 'Ticket') {
-      if (!company.uses_ticket_contract) {
-        return {
-          ride: null,
-          error: 'Su empresa no tiene habilitada la modalidad de Ticket. Seleccione Efectivo o QR.',
-        };
-      }
-      if (!activeContract) {
-        return {
-          ride: null,
-          error: 'Su empresa no cuenta con un convenio/contrato activo vigente para pagos con Ticket. Seleccione Efectivo o QR.',
-        };
-      }
+    if (paymentMethod === 'Ticket' && !ticketAllowed) {
+      return {
+        ride: null,
+        error:
+          contractResolution?.warning_message ||
+          'Su empresa no cuenta con un convenio/contrato habilitado para pagos con Ticket. Seleccione Efectivo o QR.',
+      };
     }
 
-    // 3. Determine Contractual Route & Pricing
-    // Priority: Explicit destination_id matching active company_destinations,
-    // OR exact normalized match of pickup and destination addresses.
-    const cleanPickup = pickupAddress.toLowerCase();
-    const cleanDest = destinationAddress.toLowerCase();
-    const cleanCompanyAddress = (company.address || '').trim().toLowerCase();
+    const supabase = await createServerClient();
+    const admin = getAdminClient();
 
-    let matchedDestination: CompanyDestination | null = null;
+    // 3. Authoritative Contractual Route & Pricing Resolution in PostgreSQL (OWN > INHERITED > NONE)
+    const { data: fareRows, error: fareErr } = await supabase.rpc('resolve_effective_corporate_fare', {
+      p_company_id: company.id,
+      p_pickup_address: pickupAddress,
+      p_destination_address: destinationAddress,
+      p_destination_id: params.destination_id || null,
+    });
 
-    if (params.destination_id) {
-      matchedDestination = destinations.find((d) => d.id === params.destination_id && d.is_active) || null;
+    if (fareErr) {
+      return {
+        ride: null,
+        error: `Error al resolver tarifa contractual: ${fareErr.message}`,
+      };
     }
 
-    if (!matchedDestination) {
-      matchedDestination = destinations.find((d) => {
-        if (!d.is_active) return false;
-        const dDest = d.destination_address.trim().toLowerCase();
-        const dOrigin = (d.origin_address || '').trim().toLowerCase();
-        const destMatches = dDest === cleanDest;
-        const originMatches = dOrigin
-          ? dOrigin === cleanPickup
-          : cleanPickup === cleanCompanyAddress || cleanPickup === dDest;
-        return destMatches && originMatches;
-      }) || null;
-    }
+    const resolvedFare = (Array.isArray(fareRows) ? fareRows[0] : fareRows) as {
+      matched: boolean;
+      tariff_source: 'OWN' | 'INHERITED' | 'NONE';
+      destination_id: string | null;
+      destination_label: string | null;
+      base_fare: number;
+      fare_status: 'confirmed' | 'pending_confirmation';
+      canonical_origin_address?: string | null;
+      canonical_destination_address?: string | null;
+    } | null;
 
     let initialFare: number;
     let totalFare: number;
     let fareStatus: 'confirmed' | 'pending_confirmation';
     let matchedLabel: string | null = null;
+    let authoritativePickup = pickupAddress;
+    let authoritativeDestination = destinationAddress;
 
-    if (matchedDestination && Number(matchedDestination.base_fare) > 0) {
-      // Contractual fixed pricing
-      initialFare = Number(matchedDestination.base_fare);
-      totalFare = Number(matchedDestination.base_fare);
+    if (resolvedFare?.matched && Number(resolvedFare.base_fare) > 0) {
+      initialFare = Number(resolvedFare.base_fare);
+      totalFare = Number(resolvedFare.base_fare);
       fareStatus = 'confirmed';
-      matchedLabel = matchedDestination.label;
+      matchedLabel = resolvedFare.destination_label;
+      if (resolvedFare.canonical_origin_address) {
+        authoritativePickup = resolvedFare.canonical_origin_address;
+      }
+      if (resolvedFare.canonical_destination_address) {
+        authoritativeDestination = resolvedFare.canonical_destination_address;
+      }
     } else {
-      // Out of contract route: pending operator quotation in Central
       initialFare = 0.00;
       totalFare = 0.00;
       fareStatus = 'pending_confirmation';
       matchedLabel = null;
     }
-
-    const supabase = await createServerClient();
-    const admin = getAdminClient();
 
     // 4. Generate atomic official sequential ride code
     const { data: serverRideCode, error: rpcErr } = await supabase.rpc('generate_next_ride_code', {
@@ -407,8 +416,8 @@ export async function createCorporateRide(
       customer_id: validCustomerId,
       requester_company: company.trade_name || company.business_name,
       requester_person: requesterPerson,
-      pickup_address: pickupAddress,
-      destination_address: destinationAddress,
+      pickup_address: authoritativePickup,
+      destination_address: authoritativeDestination,
       initial_fare: initialFare,
       wait_time_minutes: 0,
       wait_time_cost: 0.00,

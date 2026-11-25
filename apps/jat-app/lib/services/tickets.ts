@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import { Ride, RideStatus, PaymentMethod, SurchargeStatus } from '@/types/database.types';
-import { getOperationalCompanyContract } from './company-contracts';
+import { resolveEffectiveCompanyContract } from './company-contracts';
 import { DriverWithProfile, matchesDriverQuery, normalizeDriverSearchText } from './drivers';
 
 export interface DigitalTicket {
@@ -566,17 +566,8 @@ export async function isRideTicketEligible(ride: {
   const supabase = createClient();
 
   if (ride.company_id) {
-    const { data: company } = await supabase
-      .from('companies')
-      .select('uses_ticket_contract')
-      .eq('id', ride.company_id)
-      .single();
-
-    if (!company || !company.uses_ticket_contract) return false;
-
-    // Operational contract check
-    const contract = await getOperationalCompanyContract(ride.company_id);
-    return !!contract;
+    const resolved = await resolveEffectiveCompanyContract(ride.company_id);
+    return Boolean(resolved?.ticket_allowed);
   }
 
   if (ride.customer_id) {

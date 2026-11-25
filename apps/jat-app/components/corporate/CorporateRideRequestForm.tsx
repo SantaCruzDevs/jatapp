@@ -33,11 +33,13 @@ import {
   PaymentMethod,
   CompanyDestination,
   CompanyFavoriteDriver,
+  EffectiveCompanyContractResolution,
 } from '@/types/database.types';
 
 interface CorporateRideRequestFormProps {
   company: Company;
   activeContract: CompanyContract | null;
+  contractResolution?: EffectiveCompanyContractResolution | null;
   ticketAllowed: boolean;
   contacts: Customer[];
   userProfile: Profile;
@@ -90,6 +92,7 @@ const CARGO_PRESETS = [
 export default function CorporateRideRequestForm({
   company,
   activeContract,
+  contractResolution = null,
   ticketAllowed,
   contacts = [],
   userProfile,
@@ -664,7 +667,7 @@ export default function CorporateRideRequestForm({
             >
               {sortedDestinations.map((dest) => (
                 <option key={dest.id} value={dest.id} className="bg-[#0F172A] text-white">
-                  {dest.label} — Bs. {Number(dest.base_fare).toFixed(2).replace('.', ',')}
+                  {dest.label} — Bs. {Number(dest.base_fare).toFixed(2).replace('.', ',')}{dest.tariff_source === 'INHERITED' ? ' (Tarifa Matriz)' : ''}
                 </option>
               ))}
               <option value="custom" className="bg-[#0F172A] text-amber-300 font-semibold">
@@ -1005,14 +1008,22 @@ export default function CorporateRideRequestForm({
                 Crédito corporativo con liquidación periódica mensual.
               </p>
             </div>
-            <div className="mt-3">
+            <div className="mt-3 space-y-1">
               {ticketAllowed ? (
                 <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md flex items-center gap-1 w-fit">
-                  <CheckCircle2 className="w-3 h-3" /> Convenio Activo ({activeContract?.contract_number || 'CC-OK'})
+                  <CheckCircle2 className="w-3 h-3" />{' '}
+                  {contractResolution?.contract_source === 'INHERITED'
+                    ? `Convenio Heredado de Matriz (${activeContract?.contract_number || contractResolution.contract_number || 'CC-OK'})`
+                    : `Convenio Propio Activo (${activeContract?.contract_number || contractResolution?.contract_number || 'CC-OK'})`}
                 </span>
               ) : (
                 <span className="text-[9px] font-bold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-md w-fit block">
                   Sin Convenio Activo
+                </span>
+              )}
+              {ticketAllowed && contractResolution?.contract_status === 'expired_operative' && (
+                <span className="text-[9px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-md block w-fit">
+                  Prórroga operativa activa ({contractResolution.warning_code})
                 </span>
               )}
             </div>

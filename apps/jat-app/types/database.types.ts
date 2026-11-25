@@ -61,6 +61,21 @@ export interface Company {
   updated_at: string;
 }
 
+export type EffectiveContractSource = 'OWN' | 'INHERITED' | 'NONE';
+export type EffectiveTariffSource = 'OWN' | 'INHERITED' | 'NONE';
+
+export interface EffectiveCompanyContractResolution {
+  ticket_allowed: boolean;
+  block_reason: string | null;
+  contract_id: string | null;
+  contract_source: EffectiveContractSource;
+  contract_number: string | null;
+  contract_status: string;
+  warning_level: 'NONE' | 'INFO' | 'WARNING' | 'CRITICAL';
+  warning_code: string;
+  warning_message: string;
+}
+
 export interface CompanyDestination {
   id: string;
   company_id: string;
@@ -69,6 +84,7 @@ export interface CompanyDestination {
   destination_address: string;
   base_fare: number;
   is_active: boolean;
+  tariff_source?: EffectiveTariffSource;
   created_at: string;
   updated_at: string;
 }
