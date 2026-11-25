@@ -1,5 +1,10 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
-import { CompanyContract, CompanyContractStatus } from '@/types/database.types';
+import {
+  CompanyContract,
+  CompanyContractStatus,
+  ContractHolderType,
+  ContractNitSource,
+} from '@/types/database.types';
 
 export interface CreateCompanyContractPayload {
   company_id: string;
@@ -8,6 +13,13 @@ export interface CreateCompanyContractPayload {
   end_date?: string | null;
   notes?: string | null;
   status: CompanyContractStatus;
+  contract_holder_name?: string | null;
+  contract_holder_type?: ContractHolderType | null;
+  signer_full_name?: string | null;
+  signer_document?: string | null;
+  visible_name_snapshot?: string | null;
+  nit_snapshot?: string | null;
+  nit_source_snapshot?: ContractNitSource | null;
 }
 
 /**
@@ -135,6 +147,13 @@ export async function createCompanyContract(
     end_date: payload.end_date || null,
     notes: payload.notes?.trim() || null,
     status: payload.status,
+    contract_holder_name: payload.contract_holder_name?.trim() || null,
+    contract_holder_type: payload.contract_holder_type || null,
+    signer_full_name: payload.signer_full_name?.trim() || null,
+    signer_document: payload.signer_document?.trim() || null,
+    visible_name_snapshot: payload.visible_name_snapshot?.trim() || null,
+    nit_snapshot: payload.nit_snapshot?.trim() || null,
+    nit_source_snapshot: payload.nit_source_snapshot || null,
     created_by: user?.id || null,
   };
 

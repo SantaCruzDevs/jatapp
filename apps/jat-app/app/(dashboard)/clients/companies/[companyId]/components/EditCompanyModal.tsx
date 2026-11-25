@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Company, CompanyTaxMode } from '@/types/database.types';
+import { Company, CompanyTaxMode, LegalEntityType, TaxVerificationStatus } from '@/types/database.types';
 import { updateCompany } from '@/lib/services/companies';
 import { 
   Building2, 
@@ -38,6 +38,10 @@ export function EditCompanyModal({
   const [taxMode, setTaxMode] = useState<CompanyTaxMode>(company.tax_mode || 'SIN_FACTURA');
   const [status, setStatus] = useState<'active' | 'inactive' | 'suspended'>(company.status || 'active');
   const [usesTicketContract, setUsesTicketContract] = useState<boolean>(Boolean(company.uses_ticket_contract));
+  const [legalEntityType, setLegalEntityType] = useState<LegalEntityType>(company.legal_entity_type || 'UNVERIFIED');
+  const [taxVerificationStatus, setTaxVerificationStatus] = useState<TaxVerificationStatus>(company.tax_verification_status || 'UNVERIFIED');
+  const [responsibleName, setResponsibleName] = useState(company.responsible_name || '');
+  const [legalRepresentativeName, setLegalRepresentativeName] = useState(company.legal_representative_name || '');
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -56,6 +60,10 @@ export function EditCompanyModal({
       setTaxMode(company.tax_mode || 'SIN_FACTURA');
       setStatus(company.status || 'active');
       setUsesTicketContract(Boolean(company.uses_ticket_contract));
+      setLegalEntityType(company.legal_entity_type || 'UNVERIFIED');
+      setTaxVerificationStatus(company.tax_verification_status || 'UNVERIFIED');
+      setResponsibleName(company.responsible_name || '');
+      setLegalRepresentativeName(company.legal_representative_name || '');
       setErrorMsg(null);
     });
     return () => {
@@ -86,6 +94,10 @@ export function EditCompanyModal({
         tax_mode: taxMode,
         status: status,
         uses_ticket_contract: usesTicketContract,
+        legal_entity_type: legalEntityType,
+        tax_verification_status: taxVerificationStatus,
+        responsible_name: responsibleName || null,
+        legal_representative_name: legalRepresentativeName || null,
       });
 
       onSuccess(updated);
@@ -210,6 +222,58 @@ export function EditCompanyModal({
               placeholder="Av. Principal #123, Zona Central"
               className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-[#334155]/60">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Tipo de Entidad</label>
+              <select
+                value={legalEntityType}
+                onChange={(e) => setLegalEntityType(e.target.value as LegalEntityType)}
+                className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-[#FDDE12]"
+              >
+                <option value="UNVERIFIED">Sin verificar</option>
+                <option value="JURIDICA">Persona Jurídica</option>
+                <option value="NATURAL">Persona Natural / Emprendimiento</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Verificación Tributaria</label>
+              <select
+                value={taxVerificationStatus}
+                onChange={(e) => setTaxVerificationStatus(e.target.value as TaxVerificationStatus)}
+                className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-[#FDDE12]"
+              >
+                <option value="UNVERIFIED">Sin verificar</option>
+                <option value="PENDING">Pendiente</option>
+                <option value="VERIFIED">Verificado</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Representante Legal</label>
+              <input
+                type="text"
+                value={legalRepresentativeName}
+                onChange={(e) => setLegalRepresentativeName(e.target.value)}
+                placeholder="Nombre del representante"
+                className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Responsable Comercial</label>
+              <input
+                type="text"
+                value={responsibleName}
+                onChange={(e) => setResponsibleName(e.target.value)}
+                placeholder="Persona responsable"
+                className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-[#334155]/60">

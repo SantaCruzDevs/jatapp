@@ -33,6 +33,10 @@ export interface Customer {
 }
 
 export type CompanyTaxMode = 'IVA_13' | 'EFECTIVA_14_94' | 'SIN_FACTURA';
+export type LegalEntityType = 'UNVERIFIED' | 'JURIDICA' | 'NATURAL';
+export type TaxVerificationStatus = 'UNVERIFIED' | 'PENDING' | 'VERIFIED';
+export type ContractHolderType = 'MATRIX' | 'BRANCH' | 'INDEPENDENT';
+export type ContractNitSource = 'OWN' | 'INHERITED' | 'NONE';
 
 export interface Company {
   id: string;
@@ -48,6 +52,11 @@ export interface Company {
   tax_mode?: CompanyTaxMode;
   favorite_drivers_enabled?: boolean;
   reports_enabled?: boolean;
+  parent_company_id?: string | null;
+  legal_entity_type?: LegalEntityType;
+  responsible_name?: string | null;
+  legal_representative_name?: string | null;
+  tax_verification_status?: TaxVerificationStatus;
   created_at: string;
   updated_at: string;
 }
@@ -87,6 +96,13 @@ export interface CompanyContract {
   pdf_file_path: string | null;
   status: CompanyContractStatus;
   notes: string | null;
+  contract_holder_name?: string | null;
+  contract_holder_type?: ContractHolderType | null;
+  signer_full_name?: string | null;
+  signer_document?: string | null;
+  visible_name_snapshot?: string | null;
+  nit_snapshot?: string | null;
+  nit_source_snapshot?: ContractNitSource | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;

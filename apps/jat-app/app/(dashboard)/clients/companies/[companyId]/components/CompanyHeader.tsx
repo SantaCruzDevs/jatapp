@@ -81,6 +81,18 @@ export default function CompanyHeader({
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg font-bold text-white font-heading">{company.business_name}</h1>
                 {getStatusBadge(company.status)}
+                <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] uppercase border ${
+                  company.parent_company_id
+                    ? 'bg-violet-500/10 border-violet-500/30 text-violet-300'
+                    : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'
+                }`}>
+                  {company.parent_company_id ? 'Sucursal' : 'Matriz'}
+                </span>
+                {company.legal_entity_type && company.legal_entity_type !== 'UNVERIFIED' && (
+                  <span className="px-2.5 py-0.5 bg-slate-700/60 border border-slate-600 text-slate-200 rounded-full font-bold text-[10px] uppercase">
+                    {company.legal_entity_type === 'JURIDICA' ? 'Persona Jurídica' : 'Persona Natural'}
+                  </span>
+                )}
                 {company.uses_ticket_contract && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-sky-500/10 border border-sky-500/30 text-sky-300 rounded-full font-bold text-[10px]" title="Modalidad de Tickets Corporativos habilitada">
                     <FileText className="w-3 h-3" />
@@ -93,6 +105,12 @@ export default function CompanyHeader({
                   <span>Comercial: <strong className="text-slate-200">{company.trade_name}</strong></span>
                 )}
                 <span>NIT: <strong className="text-slate-200 font-mono">{company.nit || 'Sin NIT'}</strong></span>
+                {company.legal_representative_name && (
+                  <span>Rep. Legal: <strong className="text-slate-200">{company.legal_representative_name}</strong></span>
+                )}
+                {company.responsible_name && (
+                  <span>Responsable: <strong className="text-slate-200">{company.responsible_name}</strong></span>
+                )}
               </p>
             </div>
           </div>

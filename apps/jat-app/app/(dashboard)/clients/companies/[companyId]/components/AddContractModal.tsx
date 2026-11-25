@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { CompanyContract } from '@/types/database.types';
+import { CompanyContract, ContractHolderType } from '@/types/database.types';
 import {
   createCompanyContract,
   uploadContractPdf,
@@ -42,6 +42,9 @@ export function AddContractModal({
   const [isIndefinite, setIsIndefinite] = useState(false);
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [notes, setNotes] = useState('');
+  const [contractHolderType, setContractHolderType] = useState<ContractHolderType | ''>('');
+  const [signerFullName, setSignerFullName] = useState('');
+  const [signerDocument, setSignerDocument] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -58,6 +61,9 @@ export function AddContractModal({
       setIsIndefinite(false);
       setPdfFile(null);
       setNotes('');
+      setContractHolderType('');
+      setSignerFullName('');
+      setSignerDocument('');
       setErrorMsg(null);
       setPdfWarningMsg(null);
     });
@@ -148,13 +154,16 @@ export function AddContractModal({
         }
       }
 
-      // 1. Create company contract record
+      // 1. Create company contract record (DB trigger fills omitted snapshots from company)
       const createdContract = await createCompanyContract({
         company_id: companyId,
         contract_number: cleanNumber,
         start_date: startDate,
         end_date: isIndefinite ? null : (endDate || null),
         notes: notes.trim() || null,
+        contract_holder_type: contractHolderType || null,
+        signer_full_name: signerFullName.trim() || null,
+        signer_document: signerDocument.trim() || null,
         status: initialStatus,
       });
 
@@ -235,6 +244,51 @@ export function AddContractModal({
               onChange={(e) => setContractNumber(e.target.value)}
               className="w-full px-3 py-2 bg-[#0F172A] border border-[#334155] focus:border-sky-500 rounded-xl text-white font-mono placeholder:text-slate-600 focus:outline-none transition-colors"
             />
+          </div>
+
+          {/* Contract Holder Type (optional explicit classification) */}
+          <div className="space-y-1">
+            <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+              Titularidad Contractual (Opcional)
+            </label>
+            <select
+              value={contractHolderType}
+              onChange={(e) => setContractHolderType(e.target.value as ContractHolderType | '')}
+              className="w-full px-3 py-2 bg-[#0F172A] border border-[#334155] focus:border-sky-500 rounded-xl text-white focus:outline-none transition-colors"
+            >
+              <option value="">Automático (según jerarquía verificada)</option>
+              <option value="INDEPENDENT">Empresa Independiente</option>
+              <option value="MATRIX">Empresa Matriz</option>
+              <option value="BRANCH">Sucursal</option>
+            </select>
+          </div>
+
+          {/* Signer Snapshot (optional) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Firmante (Opcional)
+              </label>
+              <input
+                type="text"
+                placeholder="Representante / Responsable"
+                value={signerFullName}
+                onChange={(e) => setSignerFullName(e.target.value)}
+                className="w-full px-3 py-2 bg-[#0F172A] border border-[#334155] focus:border-sky-500 rounded-xl text-white placeholder:text-slate-600 focus:outline-none transition-colors"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                CI / Documento Firmante
+              </label>
+              <input
+                type="text"
+                placeholder="Ej. 1234567 SC"
+                value={signerDocument}
+                onChange={(e) => setSignerDocument(e.target.value)}
+                className="w-full px-3 py-2 bg-[#0F172A] border border-[#334155] focus:border-sky-500 rounded-xl text-white font-mono placeholder:text-slate-600 focus:outline-none transition-colors"
+              />
+            </div>
           </div>
 
           {/* Dates Grid */}

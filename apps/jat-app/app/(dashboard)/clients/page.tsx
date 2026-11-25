@@ -55,6 +55,10 @@ export default function ClientsPage() {
   const [companyPhone, setCompanyPhone] = useState('');
   const [companyEmail, setCompanyEmail] = useState('');
   const [companyAddress, setCompanyAddress] = useState('');
+  const [parentCompanyId, setParentCompanyId] = useState('');
+  const [legalEntityType, setLegalEntityType] = useState<'UNVERIFIED' | 'JURIDICA' | 'NATURAL'>('UNVERIFIED');
+  const [responsibleName, setResponsibleName] = useState('');
+  const [legalRepresentativeName, setLegalRepresentativeName] = useState('');
 
   // Contact / Person Form Fields
   const [fullName, setFullName] = useState('');
@@ -136,6 +140,13 @@ export default function ClientsPage() {
     );
   }, [companies, search]);
 
+  // Independent unfiltered source of eligible root matrices for the creation modal
+  const eligibleMatrixCompanies = useMemo(() => {
+    return companies
+      .filter((c) => !c.parent_company_id && c.status !== 'inactive')
+      .sort((a, b) => (a.trade_name || a.business_name).localeCompare(b.trade_name || b.business_name));
+  }, [companies]);
+
   const particularCustomers = useMemo(() => {
     const particulars = customers.filter((c) => !c.company_id);
     if (!search.trim()) return particulars;
@@ -162,6 +173,10 @@ export default function ClientsPage() {
     setCompanyPhone('');
     setCompanyEmail('');
     setCompanyAddress('');
+    setParentCompanyId('');
+    setLegalEntityType('UNVERIFIED');
+    setResponsibleName('');
+    setLegalRepresentativeName('');
     setFullName('');
     setPhone('');
     setEmail('');
@@ -238,6 +253,10 @@ export default function ClientsPage() {
           company_phone: companyPhone,
           company_email: companyEmail,
           company_address: companyAddress,
+          parent_company_id: parentCompanyId || null,
+          legal_entity_type: legalEntityType,
+          responsible_name: responsibleName || null,
+          legal_representative_name: legalRepresentativeName || null,
           contact_full_name: fullName,
           contact_phone: phone,
           contact_ci: ci,
@@ -548,6 +567,60 @@ export default function ClientsPage() {
                         onChange={(e) => setCompanyAddress(e.target.value)}
                         className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
                       />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-300 font-medium mb-1">Empresa Matriz (si es sucursal)</label>
+                        <select
+                          value={parentCompanyId}
+                          onChange={(e) => setParentCompanyId(e.target.value)}
+                          className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-[#FDDE12]"
+                        >
+                          <option value="">Ninguna (Empresa Matriz / Independiente)</option>
+                          {eligibleMatrixCompanies.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.trade_name ? `${c.trade_name} (${c.business_name})` : c.business_name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-300 font-medium mb-1">Tipo de Entidad</label>
+                        <select
+                          value={legalEntityType}
+                          onChange={(e) => setLegalEntityType(e.target.value as 'UNVERIFIED' | 'JURIDICA' | 'NATURAL')}
+                          className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-[#FDDE12]"
+                        >
+                          <option value="UNVERIFIED">Sin verificar</option>
+                          <option value="JURIDICA">Persona Jurídica</option>
+                          <option value="NATURAL">Persona Natural / Emprendimiento</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-300 font-medium mb-1">Representante Legal</label>
+                        <input
+                          type="text"
+                          placeholder="Opcional"
+                          value={legalRepresentativeName}
+                          onChange={(e) => setLegalRepresentativeName(e.target.value)}
+                          className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-300 font-medium mb-1">Responsable Comercial</label>
+                        <input
+                          type="text"
+                          placeholder="Opcional"
+                          value={responsibleName}
+                          onChange={(e) => setResponsibleName(e.target.value)}
+                          className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
+                        />
+                      </div>
                     </div>
                   </div>
 

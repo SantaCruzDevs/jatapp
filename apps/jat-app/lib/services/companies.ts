@@ -1,5 +1,21 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
-import { Company, CompanyTaxMode, CompanyUser, Profile, CompanyDestination, CompanyFavoriteDriver, Driver } from '@/types/database.types';
+import {
+  Company,
+  CompanyTaxMode,
+  CompanyUser,
+  Profile,
+  CompanyDestination,
+  CompanyFavoriteDriver,
+  Driver,
+  LegalEntityType,
+  TaxVerificationStatus,
+} from '@/types/database.types';
+
+export function normalizeCompanyNit(nit?: string | null): string | null {
+  if (!nit) return null;
+  const normalized = nit.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return normalized.length > 0 ? normalized : null;
+}
 
 export async function getCompanies(search?: string): Promise<Company[]> {
   const supabase = createBrowserClient();
@@ -28,6 +44,11 @@ export async function createCompany(payload: {
   address?: string | null;
   tax_mode?: CompanyTaxMode;
   uses_ticket_contract?: boolean;
+  parent_company_id?: string | null;
+  legal_entity_type?: LegalEntityType;
+  responsible_name?: string | null;
+  legal_representative_name?: string | null;
+  tax_verification_status?: TaxVerificationStatus;
 }): Promise<Company> {
   const supabase = createBrowserClient();
   const { data, error } = await supabase
@@ -41,6 +62,11 @@ export async function createCompany(payload: {
       address: payload.address?.trim() || null,
       tax_mode: payload.tax_mode || 'SIN_FACTURA',
       uses_ticket_contract: payload.uses_ticket_contract !== undefined ? payload.uses_ticket_contract : false,
+      parent_company_id: payload.parent_company_id || null,
+      legal_entity_type: payload.legal_entity_type || 'UNVERIFIED',
+      responsible_name: payload.responsible_name?.trim() || null,
+      legal_representative_name: payload.legal_representative_name?.trim() || null,
+      tax_verification_status: payload.tax_verification_status || 'UNVERIFIED',
       status: 'active',
     })
     .select()
@@ -48,6 +74,12 @@ export async function createCompany(payload: {
 
   if (error) {
     console.error('Error creating company:', error);
+    if (
+      error.code === '23505' &&
+      (error.message?.includes('uq_companies_normalized_nit') || error.details?.includes('uq_companies_normalized_nit'))
+    ) {
+      throw new Error('Ya existe otra empresa registrada con ese mismo NIT (normalizado).');
+    }
     throw new Error(`Error al crear la empresa: ${error.message}`);
   }
 
@@ -67,6 +99,10 @@ export async function updateCompany(
     status?: 'active' | 'inactive' | 'suspended';
     tax_mode?: CompanyTaxMode;
     uses_ticket_contract?: boolean;
+    legal_entity_type?: LegalEntityType;
+    responsible_name?: string | null;
+    legal_representative_name?: string | null;
+    tax_verification_status?: TaxVerificationStatus;
   }
 ): Promise<Company> {
   const supabase = createBrowserClient();
@@ -84,6 +120,10 @@ export async function updateCompany(
   if (payload.status !== undefined) updateData.status = payload.status;
   if (payload.tax_mode !== undefined) updateData.tax_mode = payload.tax_mode;
   if (payload.uses_ticket_contract !== undefined) updateData.uses_ticket_contract = payload.uses_ticket_contract;
+  if (payload.legal_entity_type !== undefined) updateData.legal_entity_type = payload.legal_entity_type;
+  if (payload.responsible_name !== undefined) updateData.responsible_name = payload.responsible_name?.trim() || null;
+  if (payload.legal_representative_name !== undefined) updateData.legal_representative_name = payload.legal_representative_name?.trim() || null;
+  if (payload.tax_verification_status !== undefined) updateData.tax_verification_status = payload.tax_verification_status;
 
   const { data, error } = await supabase
     .from('companies')
@@ -94,10 +134,34 @@ export async function updateCompany(
 
   if (error) {
     console.error('Error updating company:', error);
+    if (
+      error.code === '23505' &&
+      (error.message?.includes('uq_companies_normalized_nit') || error.details?.includes('uq_companies_normalized_nit'))
+    ) {
+      throw new Error('Ya existe otra empresa registrada con ese mismo NIT (normalizado).');
+    }
     throw new Error(`Error al actualizar la empresa: ${error.message}`);
   }
 
   return data as Company;
+}
+
+export async function setCompanyParent(
+  companyId: string,
+  parentCompanyId: string | null
+): Promise<{ company_id: string; parent_company_id: string | null; hierarchy_role: 'MATRIX' | 'BRANCH' }> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase.rpc('set_company_parent_atomic', {
+    p_company_id: companyId,
+    p_parent_company_id: parentCompanyId,
+  });
+
+  if (error) {
+    console.error('Error in setCompanyParent:', error);
+    throw new Error(error.message || 'Error al actualizar la jerarquía empresarial.');
+  }
+
+  return data as { company_id: string; parent_company_id: string | null; hierarchy_role: 'MATRIX' | 'BRANCH' };
 }
 
 export async function setCompanyPrimaryContact(
@@ -178,7 +242,12 @@ export async function createCompanyWithFirstContact(payload: {
   contact_address?: string | null;
   is_primary_contact?: boolean;
   is_active?: boolean;
-}): Promise<{ company_id: string; customer_id: string; is_primary_contact: boolean }> {
+  parent_company_id?: string | null;
+  legal_entity_type?: LegalEntityType;
+  responsible_name?: string | null;
+  legal_representative_name?: string | null;
+  tax_verification_status?: TaxVerificationStatus;
+}): Promise<{ company_id: string; customer_id: string; is_primary_contact: boolean; parent_company_id?: string | null }> {
   const supabase = createBrowserClient();
   const { data, error } = await supabase.rpc('create_company_with_first_contact_atomic', {
     p_business_name: payload.business_name.trim(),
@@ -196,31 +265,25 @@ export async function createCompanyWithFirstContact(payload: {
     p_contact_address: payload.contact_address?.trim() || null,
     p_is_primary_contact: payload.is_primary_contact !== undefined ? payload.is_primary_contact : true,
     p_is_active: payload.is_active !== undefined ? payload.is_active : true,
+    p_parent_company_id: payload.parent_company_id || null,
+    p_legal_entity_type: payload.legal_entity_type || 'UNVERIFIED',
+    p_responsible_name: payload.responsible_name?.trim() || null,
+    p_legal_representative_name: payload.legal_representative_name?.trim() || null,
+    p_tax_verification_status: payload.tax_verification_status || 'UNVERIFIED',
   });
 
-  console.log('=== CREATE COMPANY RPC DEBUG ===');
-  console.log('RPC data:', data);
-  console.log('RPC error raw:', error);
-  console.log('RPC error type:', typeof error);
-  console.log('RPC error String:', String(error));
-  console.log('RPC error own properties:', error ? Object.getOwnPropertyNames(error) : null);
-  console.log('RPC error JSON:', error ? JSON.stringify(error, Object.getOwnPropertyNames(error)) : null);
-  console.log('================================');
-
   if (error) {
-    console.error('Error in createCompanyWithFirstContact:', {
-      message: error.message,
-      code: error.code,
-      details: error.details,
-      hint: error.hint,
-      status: (error as any).status,
-      errorObj: error,
-    });
-    const errorDetails = error ? JSON.stringify(error, Object.getOwnPropertyNames(error)) : '';
-    throw new Error(error.message || `Error RPC ${error.code || ''}: ${errorDetails}`);
+    console.error('Error in createCompanyWithFirstContact:', error);
+    if (
+      error.code === '23505' &&
+      (error.message?.includes('uq_companies_normalized_nit') || error.details?.includes('uq_companies_normalized_nit'))
+    ) {
+      throw new Error('Ya existe otra empresa registrada con ese mismo NIT (normalizado).');
+    }
+    throw new Error(error.message || `Error RPC ${error.code || ''}`);
   }
 
-  return data as { company_id: string; customer_id: string; is_primary_contact: boolean };
+  return data as { company_id: string; customer_id: string; is_primary_contact: boolean; parent_company_id?: string | null };
 }
 
 
