@@ -33,13 +33,14 @@ Realizada en modo **solo lectura** sobre `HEAD` `da00f1d`:
 
 ---
 
-## 4. Decisiones Pendientes Antes de Iniciar Block 3 (`DECISIONS.md`)
-1. **`D-033`:** Formato de `auth.users.email` para empresas sin NIT ni correo de contacto (`companies.email IS NULL`).
-2. **`D-034`:** Estrategia server-side para autenticar por NIT/correo sin exponer PII ni permitir enumeración.
-3. **`D-035`:** Regla temporal determinista para identificar la cuenta corporativa canónica antes de Block 4.
+## 4. Decisiones Aprobadas para Block 3 y Block 4A (`DECISIONS.md`)
+1. **`D-033` (APROBADA):** Identificador interno `corp-{companyId}@internal.motojat.com` para empresas sin NIT ni correo (nunca expuesto ni usable para recovery).
+2. **`D-034` (APROBADA):** Login dual NIT/correo 100% server-side con cookies SSR, rate limiting y errores genéricos anti-enumeración.
+3. **`D-035` (APROBADA):** `409 CONFLICT` ante ambigüedad de cuentas corporativas hasta Block 4A.
+4. **`D-036`–`D-039` (APROBADAS para Block 4A+):** Duplicados en `customers` (warning teléfono / alerta email sin auto-merge), TTL invitaciones `72h`, cuentas legacy `LEGACY_SHARED` (*deny-by-default*) e historial personal estricto por `rides.customer_id` (prohibido bypass por `created_by`).
 
 ---
 
 ## 5. Próximo Paso y Restricciones
-- **Próximo paso:** Revisar la auditoría de Block 3, confirmar `D-033`, `D-034` y `D-035`, y luego autorizar explícitamente la implementación LOCAL de Block 3.
+- **Próximo paso:** Solicitar autorización explícita del usuario para iniciar la implementación LOCAL de **Block 3** (entorno PostgreSQL 16 local).
 - **Restricciones:** Leer `AGENTS.md` y `AIProjectMemory/NEXT_SESSION.md` al iniciar. Prohibido hacer commits, push, deploy, tocar Staging/Producción, `.env*`, `apps/jat-demo` o `apps/jat-app/scripts/etapa1_results.json`.

@@ -1,12 +1,11 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-11-25T09:18:00-04:00`
-- **Hash completo de `HEAD`:** `da00f1dabdb0010a1de71089b7be3222d44d534e`
+- **Última actualización:** `2026-11-25T10:47:00-04:00`
+- **Hash completo de `HEAD`:** `f586042150e8e7c7dcb0024466a79149b089a543`
 - **Rama actual:** `main`
 - **Estado Git:**
   - `0` archivos staged (`STAGED_COUNT = 0`).
-  - Working tree limpio respecto a `HEAD`, salvo **1 archivo untracked que debe preservarse intacto**:
-    - `apps/jat-app/scripts/etapa1_results.json`
+  - Cambios preexistentes preservados: `M apps/jat-app/next-env.d.ts` y `?? apps/jat-app/scripts/etapa1_results.json` (más cambios documentales en `AIProjectMemory/` pendientes de revisión/commit cuando se autorice).
   - **Sin push** a remoto y **sin deploy**.
   - **Staging y Producción** sin modificaciones.
   - **`apps/jat-demo`** congelado e intacto (`D-030`).
@@ -34,20 +33,20 @@
 
 ## 2. Próximo Paso Obligatorio
 
-**NO implementar Block 3 inmediatamente.**
+**NO implementar Block 3 sin autorización explícita.**
 
-El próximo paso es:
-**Revisar la auditoría de preparación de Block 3 — Identidad y Autenticación, confirmar las 3 decisiones de arquitectura pendientes (`D-033`, `D-034`, `D-035`) y posteriormente autorizar explícitamente su implementación LOCAL.**
+Las decisiones **`D-033` a `D-039`** quedaron formalmente **APROBADAS** en `DECISIONS.md` (`2026-11-25`), por lo que **Block 3 está LISTO para iniciar únicamente cuando el propietario emita autorización explícita de implementación LOCAL**.
 
-### Decisiones pendientes antes de autorizar Block 3
-1. **`D-033` — Identidad interna sin NIT ni correo:** Qué `auth.users.email` usar cuando una empresa no tiene NIT ni `companies.email` (exigir `companies.email` vs identificador interno estable basado en `company_id`).
-2. **`D-034` — Estrategia server-side de login dual:** Autenticar por NIT en servidor (`/api/auth/login` con cookies SSR) para no exponer `auth.email` real ni permitir enumeración de cuentas, o resolver en servidor previo a `signInWithPassword`.
-3. **`D-035` — Cuenta corporativa canónica previa a Block 4:** Regla temporal determinista cuando una empresa tenga más de un `company_users` antes de incorporar `is_canonical_admin` y `role` en Block 4.
+### Decisiones aprobadas que desbloquean Block 3 y guían Block 4A
+1. **`D-033` (APROBADA):** Identificador interno `corp-{companyId}@internal.motojat.com` para empresas sin NIT ni correo (nunca expuesto al usuario ni usable para recovery).
+2. **`D-034` (APROBADA):** Login dual (NIT/correo) resuelto y autenticado 100% server-side con cookies SSR, rate limiting y errores genéricos anti-enumeración.
+3. **`D-035` (APROBADA):** Regla temporal `409 CONFLICT` ante ambigüedad de cuentas corporativas hasta Block 4A.
+4. **`D-036`–`D-039` (APROBADAS para Block 4A+):** Política de duplicados en `customers`, TTL `72h` de invitaciones, modelo `LEGACY_SHARED` (*deny-by-default*) y regla estricta de historial personal (`rides.customer_id`, prohibido bypass por `created_by`).
 
-### Resumen de alcance, riesgos y pruebas previstas para Block 3
-- **Alcance:** Tabla `profile_login_aliases` (NIT normalizado, email real, alias legado `{cleanNit}@corp.motojat.com`), login dual NIT/correo, emisión/reset de credenciales sin NIT obligatorio (`credentials/route.ts` y `CorporateCredentialsModal.tsx`), preservación de `auth.users.id` cuando se agrega NIT luego (`D-028`), y coherencia en recuperación de contraseña.
-- **Riesgos clave:** Enumeración/fuga de PII en login dual `[VERIFICADO]`, colisión de NIT matriz/sucursal `[VERIFICADO]`, compatibilidad con cuentas legadas `@corp.motojat.com` `[VERIFICADO]`, trigger `protect_profile_security_columns()` `[VERIFICADO]`, reset de contraseña en cuentas sintéticas `[INFERIDO]`.
-- **Pruebas requeridas:** PostgreSQL 16 (migración, backfill, RLS, preservación de `profile_id` al agregar NIT, rollback y re-migración), login dual NIT/correo, credenciales sin NIT, ESLint, `tsc --noEmit` y `next build` aislado.
+### Resumen de alcance, exclusiones y pruebas previstas para Block 3
+- **Alcance:** Tabla `profile_login_aliases` + backfill `@corp.motojat.com`, login dual server-side NIT/correo, emisión/reset de credenciales sin NIT obligatorio (`corp-{companyId}@internal.motojat.com`), preservación de `auth.users.id` al agregar NIT luego, coherencia en recuperación de contraseña, migración + `rollback/` + tests.
+- **Exclusiones:** Sin subroles corporativos, `company_user_branches`, `company_invitations`, Block 4A, `apps/jat-demo`, Staging ni Producción.
+- **Pruebas requeridas:** PostgreSQL 16 (migración, backfill, RLS, preservación de `profile_id` al agregar NIT, rollback y re-migración), tests negativos de seguridad (no enumeración, no fuga de email interno), ESLint, `tsc --noEmit` y `next build` aislado.
 
 ---
 
