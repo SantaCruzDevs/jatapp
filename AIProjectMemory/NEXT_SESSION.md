@@ -1,58 +1,56 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-11-24T19:13:00-04:00`
-- **Hash completo de `HEAD`:** `098b442edfa260dc060b7362eab6ad4f80b40d29`
+- **Última actualización:** `2026-11-25T09:18:00-04:00`
+- **Hash completo de `HEAD`:** `da00f1dabdb0010a1de71089b7be3222d44d534e`
 - **Rama actual:** `main`
-- **Estado Git (medición posterior al Bloque 0, `2026-11-24`):**
-  - Previo a Bloque 0: `128` entradas (`71 M`, `57 ??`; `156` con `-uall`).
-  - Posterior a correcciones ESLint y `.gitignore` (pre-build): `134` entradas (`78 M`, `56 ??`; `162` con `-uall`).
-  - Posterior a `npm run build` aislado contra Staging: **`133` entradas** (`77 M`, `56 ??`; `161` con `-uall`; `0` staged). La diferencia (`-1 M`) corresponde a `apps/jat-app/next-env.d.ts`, regenerado por `next build` coincidiendo con `HEAD`.
-  - **Importante:** Todo el trabajo acumulado permanece preservado en el árbol local sin commits ni staging.
+- **Estado Git:**
+  - `0` archivos staged (`STAGED_COUNT = 0`).
+  - Working tree limpio respecto a `HEAD`, salvo **1 archivo untracked que debe preservarse intacto**:
+    - `apps/jat-app/scripts/etapa1_results.json`
+  - **Sin push** a remoto y **sin deploy**.
+  - **Staging y Producción** sin modificaciones.
+  - **`apps/jat-demo`** congelado e intacto (`D-030`).
 
 ---
 
-## 1. Último Trabajo Realizado
-1. **Auditoría de Coherencia e Integración y Auditoría Staging en vivo (Etapa 2):** Se verificó en modo solo lectura (`default_transaction_read_only=on`) que Staging tiene **`58/58` migraciones aplicadas** en el orden correcto, `19` tablas con RLS habilitado y las `19` RPCs esperadas.
-2. **Bloque 0 — Higiene y validación local (COMPLETADO):**
-   - Corregidos los **`27` errores ESLint** en `18` archivos TSX (`npm run lint`: **`0` errores**, `5` warnings preexistentes).
-   - Añadida exclusión `apps/jat-app/scratch/backups/*.dump` en `.gitignore` (respaldo físico preservado intacto y excluido de Git).
-   - Validado `npx tsc --noEmit --incremental false` (**`0` errores**).
-   - Ejecutado `npm run build` en entorno aislado por allowlist estricta contra `.env.development.local` (Staging verificado, Producción bloqueada): **`PASS`** (`30/30` páginas estáticas, exit code `0`).
+## 1. Estado Actual de Bloques Consolidados (Local)
+
+1. **Block 0 — Higiene y validación local (`COMPLETADO`):**
+   - Consolidado en `main` (`40d44d8`, `a134879`, `b5338ef`): `27` errores ESLint corregidos (`0` errores, `5` warnings preexistentes), `tsc --noEmit` = `0` errores, `next build` aislado contra Staging = `PASS` (`30/30` páginas), `.gitignore` protegiendo `.dump`.
+2. **Block 1 — Jerarquía corporativa e identidad (`COMPLETADO`):**
+   - **Commit:** `e795b216cebfc700bf5722b9025c823964d85f32` (`feat(jatapp): implement corporate hierarchy and identity block 1`).
+   - **Alcance implementado y validado:** `companies.parent_company_id` (máximo 2 niveles matriz → sucursal, sin ciclos), `legal_entity_type` (`UNVERIFIED` por defecto, `JURIDICA`, `NATURAL`), `responsible_name`, `legal_representative_name`, `tax_verification_status`, `normalize_company_nit()` e índice único parcial `uq_companies_normalized_nit`, snapshots de titularidad/NIT en `company_contracts` con herencia de NIT matriz, `set_company_parent_atomic()`, `create_company_with_first_contact_atomic()`, trigger `lock_company_hierarchy_statement` (`SECURITY INVOKER`, `REVOKE FROM PUBLIC/anon`), tipos TS, servicios, UI y script `test_block1_corporate_hierarchy.mjs` + rollback SQL.
+   - **Postergado deliberadamente:** `branch_code`, cambios en `company_users` (Block 4) y obligatoriedad de NIT para credenciales (Block 3).
+3. **Block 2 — Contratos, tarifas e herencia matriz → sucursal (`COMPLETADO`):**
+   - **Commit:** `da00f1dabdb0010a1de71089b7be3222d44d534e` (`feat(jatapp): implement contracts and tariff inheritance block 2`).
+   - **Alcance implementado y validado:**
+     - Corrección de `_resolve_effective_company_contract_internal` para permitir herencia válida matriz → sucursal aunque la sucursal no tenga `uses_ticket_contract = true` propio, manteniendo bloqueos propios (`suspended`, `cancelled`, `draft`, empresa inactiva).
+     - Integración del resolver canónico en `update_ride_status_atomic` y comportamiento consistente para `expired_operative` y ausencia de tarifa.
+     - Resolvers canónicos de tarifario y destinos: `_resolve_effective_company_destinations_internal`, `resolve_effective_company_destinations` y `resolve_effective_corporate_fare` con prioridad estricta **`OWN > INHERITED > NONE`** y protección contra spoofing de destinos en Portal Corporativo (`corporate-rides.ts`).
+     - Preservación de históricos sin mutaciones retroactivas, permisos y `search_path` endurecidos.
+     - **Auditoría y correcciones previas al commit:** rollback `20261125000002_canonical_contracts_and_tariffs_resolution_rollback.sql` completado para restaurar exactamente `_resolve_effective_company_contract_internal`, UTF-8/mojibake corregido (`MOJIBAKE_COUNT = 0`) y whitespace limpio. Validado en PostgreSQL 16 (migración → pruebas → rollback → re-migración), ESLint (`0` errores, `5` warnings), TypeScript (`0` errores) y `next build` aislado (`30/30` páginas).
 
 ---
 
-## 2. Documentos Creados o Actualizados en Esta Sesión
-- `AGENTS.md` (raíz)
-- `AIProjectMemory/MASTER_CONTEXT.md`
-- `AIProjectMemory/DECISIONS.md`
-- `AIProjectMemory/ROADMAP.md`
-- `AIProjectMemory/ENVIRONMENTS.md`
-- `AIProjectMemory/NEXT_SESSION.md` *(actualizado tras Bloque 0)*
-- `AIProjectMemory/HANDOFF_PACKET.md` *(actualizado tras Bloque 0)*
-- `AIProjectMemory/sources/README.md`
+## 2. Próximo Paso Obligatorio
+
+**NO implementar Block 3 inmediatamente.**
+
+El próximo paso es:
+**Revisar la auditoría de preparación de Block 3 — Identidad y Autenticación, confirmar las 3 decisiones de arquitectura pendientes (`D-033`, `D-034`, `D-035`) y posteriormente autorizar explícitamente su implementación LOCAL.**
+
+### Decisiones pendientes antes de autorizar Block 3
+1. **`D-033` — Identidad interna sin NIT ni correo:** Qué `auth.users.email` usar cuando una empresa no tiene NIT ni `companies.email` (exigir `companies.email` vs identificador interno estable basado en `company_id`).
+2. **`D-034` — Estrategia server-side de login dual:** Autenticar por NIT en servidor (`/api/auth/login` con cookies SSR) para no exponer `auth.email` real ni permitir enumeración de cuentas, o resolver en servidor previo a `signInWithPassword`.
+3. **`D-035` — Cuenta corporativa canónica previa a Block 4:** Regla temporal determinista cuando una empresa tenga más de un `company_users` antes de incorporar `is_canonical_admin` y `role` en Block 4.
+
+### Resumen de alcance, riesgos y pruebas previstas para Block 3
+- **Alcance:** Tabla `profile_login_aliases` (NIT normalizado, email real, alias legado `{cleanNit}@corp.motojat.com`), login dual NIT/correo, emisión/reset de credenciales sin NIT obligatorio (`credentials/route.ts` y `CorporateCredentialsModal.tsx`), preservación de `auth.users.id` cuando se agrega NIT luego (`D-028`), y coherencia en recuperación de contraseña.
+- **Riesgos clave:** Enumeración/fuga de PII en login dual `[VERIFICADO]`, colisión de NIT matriz/sucursal `[VERIFICADO]`, compatibilidad con cuentas legadas `@corp.motojat.com` `[VERIFICADO]`, trigger `protect_profile_security_columns()` `[VERIFICADO]`, reset de contraseña en cuentas sintéticas `[INFERIDO]`.
+- **Pruebas requeridas:** PostgreSQL 16 (migración, backfill, RLS, preservación de `profile_id` al agregar NIT, rollback y re-migración), login dual NIT/correo, credenciales sin NIT, ESLint, `tsc --noEmit` y `next build` aislado.
 
 ---
 
-## 3. Clasificación del Estado del Trabajo
-- **Completado localmente (pendiente de commit):** Bloque 0 (`eslint` = `0` errores, `tsc` = `0` errores, `next build` aislado contra Staging = `PASS`, `.gitignore` protege respaldo `.dump`).
-- **Pendiente de consolidación Git:** Bloques `1`–`8` en `main` (`77 M`, `56 ??`, `0` staged).
-- **No autorizado todavía:**
-  - Iniciar Bloque 1 de consolidación / commits en Git.
-  - Modificar código funcional para el flujo de cotización (`D-021`–`D-024`, prioridad Kanban) o placeholders del Portal Corporativo.
-  - Verificación de Producción o despliegues en Vercel.
-  - Eliminación o archivado de `apps/jat-demo`.
-
----
-
-## 4. Pendientes y Siguiente Acción Concreta
-- **Pendientes prioritarios:**
-  1. Revisar y aprobar el cierre del **Bloque 0** y autorizar el inicio del **Bloque 1** de consolidación Git.
-  2. Confirmar decisiones pendientes `D-017`, `D-018`, `D-019`, `D-031` y `D-032`.
-  3. Definir alcance de Fase 1 para cotización corporativa (prioridad Kanban, estado `quoted`, aceptación/rechazo, vigencia 15 min) y placeholders del Portal (`/company/tickets`, `/company/reports`, `/company/users`) + ruta heredada `/admin/companies`.
-  4. Corregir contradicción histórica en `RB-003` §2 y verificar Producción en tarea separada antes de cualquier promoción.
-- **Siguiente acción concreta recomendada:** Solicitar autorización expresa al propietario para iniciar el **Bloque 1** de consolidación progresiva `LOCAL → STAGING`.
-
----
-
-## 5. Restricciones Activas
-- Prohibido hacer commits, modificar `.env*`, tocar `apps/jat-demo`, consultar o mutar Producción/Staging o modificar código funcional sin autorización expresa.
+## 3. Restricciones Activas
+- Prohibido hacer `push`, `deploy`, modificar Staging/Producción, `.env*`, `apps/jat-demo` o alterar `apps/jat-app/scripts/etapa1_results.json` sin autorización expresa.
+- No iniciar Block 3 ni crear commits sin orden explícita del usuario.
