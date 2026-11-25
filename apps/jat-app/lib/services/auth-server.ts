@@ -48,3 +48,37 @@ export async function hasPermission(permissionKey: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Verifica si el usuario autenticado tiene pendiente el cambio obligatorio de contraseña.
+ * Retorna { blocked: true, error: string } si debe cambiar la contraseña o si no se pudo validar su perfil.
+ */
+export async function assertPasswordChangeNotRequired(
+  userId: string,
+  supabaseClient?: any
+): Promise<{ blocked: boolean; error?: string }> {
+  try {
+    const supabase = supabaseClient || (await createServerClient());
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('must_change_password')
+      .eq('id', userId)
+      .single();
+
+    if (error || !profile) {
+      return { blocked: true, error: 'No se pudo verificar el estado de seguridad de la cuenta.' };
+    }
+
+    if (profile.must_change_password) {
+      return {
+        blocked: true,
+        error: 'Acceso bloqueado: Debe completar el cambio obligatorio de contraseña antes de realizar operaciones en la plataforma.',
+      };
+    }
+
+    return { blocked: false };
+  } catch {
+    return { blocked: true, error: 'Error interno de validación de seguridad.' };
+  }
+}
+

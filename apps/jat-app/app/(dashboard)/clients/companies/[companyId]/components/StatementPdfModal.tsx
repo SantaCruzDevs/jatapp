@@ -95,10 +95,14 @@ export function StatementPdfModal({
   }, [companyId, periodFilter, customStart, customEnd]);
 
   useEffect(() => {
+    let active = true;
     if (isOpen) {
-      loadAndGeneratePdf();
+      queueMicrotask(() => {
+        if (active) void loadAndGeneratePdf();
+      });
     }
     return () => {
+      active = false;
       if (prevUrlRef.current) {
         URL.revokeObjectURL(prevUrlRef.current);
         prevUrlRef.current = null;

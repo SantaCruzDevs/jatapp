@@ -14,6 +14,7 @@ export default function BackupsAdminPage() {
   const [userRole, setUserRole] = useState<string>('CLIENT_USER');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState<boolean>(false);
 
   // Manifest Modal State
   const [selectedManifest, setSelectedManifest] = useState<{
@@ -30,9 +31,15 @@ export default function BackupsAdminPage() {
   const fetchBackups = async () => {
     setLoading(true);
     setErrorMsg(null);
+    setIsUnauthorized(false);
     try {
       const res = await fetch('/api/admin/backups?limit=100');
       const data = await res.json();
+
+      if (res.status === 403 || res.status === 401) {
+        setIsUnauthorized(true);
+        throw new Error(data.error || 'Acceso denegado: No cuenta con permisos para acceder al módulo de backups.');
+      }
 
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'No fue posible cargar el historial de backups.');
@@ -48,7 +55,13 @@ export default function BackupsAdminPage() {
   };
 
   useEffect(() => {
-    fetchBackups();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchBackups();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleOpenManifest = (backup: any) => {
@@ -99,6 +112,26 @@ export default function BackupsAdminPage() {
       alert(`Error en descarga: ${err.message}`);
     }
   };
+
+  if (isUnauthorized) {
+    return (
+      <div className="flex-1 flex flex-col min-w-0 bg-[#0F172A] text-slate-100 min-h-screen">
+        <Topbar
+          title="Gestión Administrativa de Backups"
+          subtitle="Bitácora de respaldos técnicos, exportaciones históricas y scheduler"
+        />
+        <main className="p-8 max-w-2xl mx-auto w-full">
+          <div className="bg-rose-950/80 border border-rose-800 text-rose-200 rounded-2xl p-6 shadow-xl space-y-3 text-center">
+            <ShieldAlert className="w-12 h-12 mx-auto text-rose-400" />
+            <h2 className="text-base font-bold font-heading">Acceso Restringido a Soporte</h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {errorMsg || 'El acceso a Backups y Exportaciones para Administradores se encuentra deshabilitado por el usuario de Soporte.'}
+            </p>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-[#0F172A] text-slate-100 min-h-screen">

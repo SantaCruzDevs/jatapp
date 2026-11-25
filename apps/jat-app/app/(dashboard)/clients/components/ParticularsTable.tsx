@@ -16,12 +16,14 @@ import {
 interface ParticularsTableProps {
   customers: CustomerWithCompany[];
   loading: boolean;
+  canEdit?: boolean;
   onEdit: (customer: CustomerWithCompany) => void;
 }
 
 export default function ParticularsTable({
   customers,
   loading,
+  canEdit = false,
   onEdit,
 }: ParticularsTableProps) {
   if (loading) {
@@ -142,15 +144,19 @@ export default function ParticularsTable({
 
                 {/* Acciones */}
                 <td className="py-3.5 px-4 text-right">
-                  <div className="flex items-center justify-end">
-                    <button
-                      onClick={() => onEdit(c)}
-                      title="Editar cliente particular"
-                      className="p-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg transition-colors"
-                    >
-                      <Edit className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {canEdit ? (
+                    <div className="flex items-center justify-end">
+                      <button
+                        onClick={() => onEdit(c)}
+                        title="Editar cliente particular"
+                        className="p-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg transition-colors"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 italic">Solo lectura</span>
+                  )}
                 </td>
               </tr>
             );

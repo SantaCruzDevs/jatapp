@@ -3,7 +3,7 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Bike, Lock, Mail, AlertCircle, CheckCircle2, Loader2, X, ArrowLeft } from 'lucide-react';
-import { loginWithCredentials, requestPasswordReset } from '@/lib/services/auth';
+import { loginWithCredentials, requestPasswordReset, formatAuthError } from '@/lib/services/auth';
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
 
 function LoginFormContent() {
@@ -23,14 +23,22 @@ function LoginFormContent() {
   const [forgotSuccess, setForgotSuccess] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const errorParam = searchParams.get('error');
     const resetParam = searchParams.get('resetSuccess');
 
-    if (errorParam === 'invalid_recovery_link') {
-      setErrorMsg('El enlace de recuperación es inválido o ha expirado. Por favor solicite uno nuevo.');
-    } else if (resetParam === 'true') {
-      setInfoMsg('¡Contraseña actualizada exitosamente! Por favor ingrese con sus nuevas credenciales.');
-    }
+    queueMicrotask(() => {
+      if (!active) return;
+      if (errorParam === 'invalid_recovery_link') {
+        setErrorMsg('El enlace de recuperación es inválido o ha expirado. Por favor solicite uno nuevo.');
+      } else if (errorParam === 'profile_unavailable') {
+        setErrorMsg('Su cuenta no tiene un perfil activo asociado. Por favor comuníquese con administración.');
+      } else if (errorParam === 'unauthorized_role') {
+        setErrorMsg('Su rol no tiene permisos para acceder a esa sección.');
+      } else if (resetParam === 'true') {
+        setInfoMsg('¡Contraseña actualizada exitosamente! Por favor ingrese con sus nuevas credenciales.');
+      }
+    });
 
     const supabase = createBrowserClient();
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
@@ -48,6 +56,7 @@ function LoginFormContent() {
     }
 
     return () => {
+      active = false;
       subscription.unsubscribe();
     };
   }, [searchParams, router]);
@@ -59,25 +68,41 @@ function LoginFormContent() {
     setLoading(true);
 
     try {
-      const { role } = await loginWithCredentials(email, password);
-      
-      // Redirect based on returned role
-      if (['SUPERADMIN', 'ADMIN'].includes(role)) {
-        router.push('/admin');
-      } else if (['SUPERVISOR', 'OPERATOR'].includes(role)) {
-        router.push('/operations');
-      } else if (role === 'DRIVER') {
-        router.push('/driver');
-      } else if (role === 'CLIENT_USER') {
-        setErrorMsg('Su cuenta (Empresa / Cliente) no tiene acceso al Panel Logístico Corporativo. Contacte al administrador de MotoJAT.');
+      const result = await loginWithCredentials(email, password);
+
+      if (!result.success || result.error) {
+        setErrorMsg(result.error || 'Credenciales inválidas. Por favor verifique su correo y contraseña.');
+        setLoading(false);
         return;
-      } else {
-        router.push('/operations');
       }
-      router.refresh();
+
+      const { role, profile } = result;
+
+      // Limpiar estados de mensajes al tener login exitoso
+      setErrorMsg(null);
+      setInfoMsg(null);
+
+      // Si la cuenta tiene pendiente el cambio obligatorio de contraseña, redirigir a /force-password-change
+      if (profile?.must_change_password) {
+        window.location.assign('/force-password-change');
+        return;
+      }
+
+      // Redirigir según el rol retornado
+      let homeRoute = '/operations';
+      if (role && ['SUPERADMIN', 'ADMIN'].includes(role)) {
+        homeRoute = '/admin';
+      } else if (role && ['SUPERVISOR', 'OPERATOR'].includes(role)) {
+        homeRoute = '/operations';
+      } else if (role === 'DRIVER') {
+        homeRoute = '/driver';
+      } else if (role === 'CLIENT_USER') {
+        homeRoute = '/company/account';
+      }
+
+      window.location.assign(homeRoute);
     } catch (err: any) {
-      console.error('Login error:', err);
-      setErrorMsg(err.message || 'Credenciales inválidas. Por favor verifique su correo y contraseña.');
+      setErrorMsg(err?.message || 'Error inesperado al iniciar sesión.');
     } finally {
       setLoading(false);
     }
@@ -99,8 +124,7 @@ function LoginFormContent() {
       await requestPasswordReset(forgotEmail);
       setForgotSuccess(true);
     } catch (err: any) {
-      console.error('Password reset request error:', err);
-      setForgotError(err.message || 'No se pudo enviar el correo de recuperación. Intente nuevamente.');
+      setForgotError(formatAuthError(err) || 'No se pudo enviar el correo de recuperación. Intente nuevamente.');
     } finally {
       setForgotLoading(false);
     }
@@ -148,16 +172,19 @@ function LoginFormContent() {
         <form onSubmit={handleSubmit} className="space-y-5">
           <div>
             <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-              Correo Electrónico
+              Correo Electrónico o NIT
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
-                type="email"
+                type="text"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="usuario@jatapp.bo"
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                placeholder="usuario@motojat.com o NIT de la empresa"
                 className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-[#FDDE12] transition-colors"
               />
             </div>
@@ -187,7 +214,10 @@ function LoginFormContent() {
                 type="password"
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 placeholder="••••••••"
                 className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-[#FDDE12] transition-colors"
               />

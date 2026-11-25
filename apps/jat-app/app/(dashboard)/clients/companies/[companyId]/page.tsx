@@ -8,12 +8,16 @@ import CompanyRequestersTab from './components/CompanyRequestersTab';
 import CompanyContractsTab from './components/CompanyContractsTab';
 import CompanyAccountTab from './components/CompanyAccountTab';
 import CompanyRidesTab from './components/CompanyRidesTab';
+import CompanyTarifarioTab from './components/CompanyTarifarioTab';
+import CompanyFavoriteDriversTab from './components/CompanyFavoriteDriversTab';
 import { getCompanies } from '@/lib/services/companies';
 import { getCustomers, CustomerWithCompany } from '@/lib/services/customers';
 import { getCompanyPortalEnabled } from '@/lib/services/system-settings';
 import { Company } from '@/types/database.types';
 import { 
-  Building2, 
+  Building2,
+  MapPin,
+  Star, 
   Users, 
   FileText, 
   CreditCard, 
@@ -25,8 +29,14 @@ import {
 import Link from 'next/link';
 
 import { EditCompanyModal } from './components/EditCompanyModal';
+import CorporateCredentialsModal from './components/CorporateCredentialsModal';
+import {
+  ClientSectionPermissions,
+  EMPTY_CLIENT_PERMISSIONS,
+  fetchCurrentUserClientPermissions,
+} from '@/lib/permissions/clients';
 
-export type SubTab = 'resumen' | 'solicitantes' | 'contratos' | 'cuenta' | 'carreras';
+export type SubTab = 'resumen' | 'solicitantes' | 'contratos' | 'cuenta' | 'carreras' | 'tarifario' | 'favoritos';
 
 interface CompanyDetailPageProps {
   params: Promise<{
@@ -43,8 +53,18 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
   const [portalEnabled, setPortalEnabled] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<SubTab>('resumen');
   const [isEditCompanyModalOpen, setIsEditCompanyModalOpen] = useState(false);
+  const [isCredentialsModalOpen, setIsCredentialsModalOpen] = useState(false);
+  const [clientPerms, setClientPerms] = useState<ClientSectionPermissions>(EMPTY_CLIENT_PERMISSIONS);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchCurrentUserClientPermissions().then(setClientPerms);
+  }, []);
+
+  // H-01: Visibilidad de acciones basada estrictamente en la confirmación del rol
+  // Permanece oculto (false) durante la carga inicial del perfil
+  const canAccessCredentials = clientPerms.canAccessCredentials;
 
   const loadCompanyData = useCallback(async () => {
     setLoading(true);
@@ -75,7 +95,13 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
   }, [companyId]);
 
   useEffect(() => {
-    loadCompanyData();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadCompanyData();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadCompanyData]);
 
   // Requesters filtered specifically for this company
@@ -127,8 +153,17 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
               company={company}
               primaryContact={primaryContact}
               portalEnabled={portalEnabled}
-              onOpenAddRequester={() => setActiveTab('solicitantes')}
-              onOpenEditCompany={() => setIsEditCompanyModalOpen(true)}
+              onOpenAddRequester={
+                clientPerms.canEditApplicants ? () => setActiveTab('solicitantes') : undefined
+              }
+              onOpenEditCompany={
+                clientPerms.canEditCompany ? () => setIsEditCompanyModalOpen(true) : undefined
+              }
+              onOpenCredentials={
+                canAccessCredentials
+                  ? () => setIsCredentialsModalOpen(true)
+                  : undefined
+              }
             />
 
             {/* Navigation Tabs Bar */}
@@ -192,6 +227,30 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
                 <Bike className="w-4 h-4" />
                 <span>Historial de Carreras</span>
               </button>
+
+              <button
+                onClick={() => setActiveTab('tarifario')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
+                  activeTab === 'tarifario'
+                    ? 'bg-[#FDDE12] text-[#0F172A] shadow-md shadow-[#FDDE12]/20'
+                    : 'bg-[#1E293B] text-slate-400 hover:text-white border border-[#334155]'
+                }`}
+              >
+                <MapPin className="w-4 h-4" />
+                <span>Tarifario</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('favoritos')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
+                  activeTab === 'favoritos'
+                    ? 'bg-[#FDDE12] text-[#0F172A] shadow-md shadow-[#FDDE12]/20'
+                    : 'bg-[#1E293B] text-slate-400 hover:text-white border border-[#334155]'
+                }`}
+              >
+                <Star className="w-4 h-4" />
+                <span>Motoqueros Favoritos</span>
+              </button>
             </div>
 
             {/* Sub-tab Content Containers */}
@@ -203,7 +262,14 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
                   requestersCount={companyRequesters.length}
                   portalEnabled={portalEnabled}
                   onNavigateTab={(tab) => setActiveTab(tab)}
-                  onOpenEditCompany={() => setIsEditCompanyModalOpen(true)}
+                  onOpenEditCompany={
+                    clientPerms.canEditCompany ? () => setIsEditCompanyModalOpen(true) : undefined
+                  }
+                  onOpenCredentials={
+                    canAccessCredentials
+                      ? () => setIsCredentialsModalOpen(true)
+                      : undefined
+                  }
                 />
               )}
 
@@ -213,6 +279,7 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
                   companyName={company.business_name}
                   requesters={companyRequesters}
                   loading={loading}
+                  canManage={clientPerms.canEditApplicants}
                   onRefresh={loadCompanyData}
                 />
               )}
@@ -222,6 +289,7 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
                   companyId={company.id}
                   companyName={company.business_name}
                   usesTicketContract={company.uses_ticket_contract}
+                  canManage={clientPerms.canEditContracts}
                 />
               )}
 
@@ -232,18 +300,50 @@ export default function CompanyDetailPage({ params }: CompanyDetailPageProps) {
               {activeTab === 'carreras' && (
                 <CompanyRidesTab companyId={company.id} />
               )}
+
+              {activeTab === 'tarifario' && (
+                <CompanyTarifarioTab
+                  companyId={company.id}
+                  companyName={company.business_name}
+                  companyAddress={company.address}
+                  canManage={clientPerms.canEditTariffs}
+                />
+              )}
+
+              {activeTab === 'favoritos' && (
+                <CompanyFavoriteDriversTab
+                  companyId={company.id}
+                  companyName={company.business_name}
+                  favoriteDriversEnabled={company.favorite_drivers_enabled}
+                  canManage={clientPerms.canEditFavoriteDrivers}
+                  onCompanyUpdated={loadCompanyData}
+                />
+              )}
             </div>
           </div>
         )}
 
         {/* Edit Company Modal */}
-        {company && (
+        {company && clientPerms.canEditCompany && (
           <EditCompanyModal
             company={company}
             isOpen={isEditCompanyModalOpen}
             onClose={() => setIsEditCompanyModalOpen(false)}
             onSuccess={(updated) => {
               setCompany(updated);
+              loadCompanyData();
+            }}
+          />
+        )}
+
+        {/* Corporate Credentials Modal */}
+        {company && (
+          <CorporateCredentialsModal
+            companyId={company.id}
+            companyName={company.business_name}
+            isOpen={isCredentialsModalOpen}
+            onClose={() => setIsCredentialsModalOpen(false)}
+            onSuccess={() => {
               loadCompanyData();
             }}
           />

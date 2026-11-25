@@ -1,17 +1,26 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Topbar from '@/components/layout/Topbar';
-import { getDrivers, updateDriverStatus, deactivateDriver, reactivateDriver, DriverWithProfile } from '@/lib/services/drivers';
+import { getDrivers, updateDriverStatus, deactivateDriver, reactivateDriver, matchesDriverQuery, DriverWithProfile } from '@/lib/services/drivers';
 import {
   getDriverPreSettlementCandidateSummary,
   createDriverSettlementAtomic,
   createAndPayDriverSettlementAtomic,
   confirmDraftSettlementAtomic,
   markSettlementAsPaidAtomic,
+  confirmDriverRenditionAtomic,
   voidDriverSettlementAtomic,
   getDriverSettlements,
   getSettlementItemsBySettlementId,
+  resolveStableIdempotencyKey,
+  buildSettlementCreateFingerprint,
+  buildRenditionConfirmFingerprint,
+  buildVoidSettlementFingerprint,
+  validateRenditionInput,
+  formatSettlementPaymentStatus,
+  canManageDriverSettlements,
+  IdempotencyRecord,
   PreSettlementCandidateSummary,
   DriverSettlementWithDetails
 } from '@/lib/services/driver-settlements';
@@ -80,6 +89,7 @@ export default function DriversModulePage() {
   const [settlements, setSettlements] = useState<DriverSettlementWithDetails[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
+  const canManageSettlements = canManageDriverSettlements(currentUserRole);
   const [preSettlementsEnabled, setPreSettlementsEnabled] = useState<boolean>(false);
 
   // Global Banners
@@ -88,6 +98,13 @@ export default function DriversModulePage() {
 
   // Active Tab: 'fleet' | 'pre_settlement' | 'settlements'
   const [activeTab, setActiveTab] = useState<'fleet' | 'pre_settlement' | 'settlements'>('fleet');
+  const [fleetSearchQuery, setFleetSearchQuery] = useState<string>('');
+
+  const filteredFleetDrivers = useMemo(() => {
+    const trimmed = fleetSearchQuery.trim();
+    if (!trimmed) return drivers;
+    return drivers.filter((drv) => matchesDriverQuery(drv, fleetSearchQuery));
+  }, [drivers, fleetSearchQuery]);
 
   // Selected Driver & Cutoff for Pre-Settlement
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
@@ -96,12 +113,11 @@ export default function DriversModulePage() {
   const [loadingCandidate, setLoadingCandidate] = useState(false);
   const [candidateError, setCandidateError] = useState<string | null>(null);
 
-  // Dual-Mode Adjustments (Default: desired_amount = Fijar Monto Final)
+  // Adjustment Mode (Default: desired_amount = Fijar Monto Final; only Bono >= 0 allowed)
   const [inputMode, setInputMode] = useState<'desired_amount' | 'direct'>('desired_amount');
   const [bonusAmount, setBonusAmount] = useState<string>('0');
-  const [discountAmount, setDiscountAmount] = useState<string>('0');
-  const [discountReason, setDiscountReason] = useState<string>('');
   const [desiredNetBalance, setDesiredNetBalance] = useState<string>('');
+  const [desiredAmountError, setDesiredAmountError] = useState<string | null>(null);
   const [isSubmittingSettlement, setIsSubmittingSettlement] = useState(false);
 
   // Modals State
@@ -110,10 +126,22 @@ export default function DriversModulePage() {
   const [selectedSettlementForPayment, setSelectedSettlementForPayment] = useState<DriverSettlementWithDetails | null>(null);
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
 
+  const [isRenditionModalOpen, setIsRenditionModalOpen] = useState(false);
+  const [selectedSettlementForRendition, setSelectedSettlementForRendition] = useState<DriverSettlementWithDetails | null>(null);
+  const [renditionAmountInput, setRenditionAmountInput] = useState<string>('');
+  const [renditionReferenceInput, setRenditionReferenceInput] = useState<string>('');
+  const [renditionError, setRenditionError] = useState<string | null>(null);
+  const [isSubmittingRendition, setIsSubmittingRendition] = useState(false);
+
   const [isVoidModalOpen, setIsVoidModalOpen] = useState(false);
   const [selectedSettlementForVoid, setSelectedSettlementForVoid] = useState<DriverSettlementWithDetails | null>(null);
   const [voidReason, setVoidReason] = useState<string>('');
   const [isSubmittingVoid, setIsSubmittingVoid] = useState(false);
+
+  // Stable idempotency keys across retries; cleared only on confirmed success
+  const createIdemRef = useRef<IdempotencyRecord | null>(null);
+  const renditionIdemRef = useRef<IdempotencyRecord | null>(null);
+  const voidIdemRef = useRef<IdempotencyRecord | null>(null);
 
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [selectedSettlementForDetail, setSelectedSettlementForDetail] = useState<DriverSettlementWithDetails | null>(null);
@@ -236,7 +264,10 @@ export default function DriversModulePage() {
 
   useEffect(() => {
     if (activeTab === 'pre_settlement' && selectedDriverId) {
-      loadCandidateSummary();
+      const timer = setTimeout(() => {
+        void loadCandidateSummary();
+      }, 0);
+      return () => clearTimeout(timer);
     }
   }, [activeTab, selectedDriverId, cutoffAt, loadCandidateSummary]);
 
@@ -252,52 +283,88 @@ export default function DriversModulePage() {
     loadInitialData();
   };
 
-  // Calculations for Pre-Settlement
+  // Calculations for Pre-Settlement (80% - Efectivo - QR + Bono; no discounts)
+  const hasPendingRides = Boolean(candidateSummary && candidateSummary.total_rides > 0);
   const grossNetBalance = candidateSummary ? candidateSummary.gross_net_balance : 0;
   const driverBaseShare = candidateSummary ? candidateSummary.driver_base_share : 0;
-  const numericBonus = Math.max(0, parseFloat(bonusAmount) || 0);
-  const numericDiscount = Math.max(0, parseFloat(discountAmount) || 0);
+  const isRenditionMode = hasPendingRides && grossNetBalance < -0.009;
+  const numericBonus = !hasPendingRides || isRenditionMode ? 0 : Math.max(0, parseFloat(bonusAmount) || 0);
 
-  const finalNetBalance = Number((grossNetBalance + numericBonus - numericDiscount).toFixed(2));
-  const finalPayoutAmount = Number((driverBaseShare + numericBonus - numericDiscount).toFixed(2));
+  const finalNetBalance = Number((grossNetBalance + numericBonus).toFixed(2));
 
-  let resultType: 'motojat_paga' | 'motoquero_rinde' | 'conciliado' = 'conciliado';
-  if (finalNetBalance > 0.009) resultType = 'motojat_paga';
-  else if (finalNetBalance < -0.009) resultType = 'motoquero_rinde';
+  let resultType: 'sin_carreras' | 'motojat_paga' | 'motoquero_rinde' | 'conciliado' = 'sin_carreras';
+  if (hasPendingRides) {
+    if (finalNetBalance > 0.009) resultType = 'motojat_paga';
+    else if (finalNetBalance < -0.009) resultType = 'motoquero_rinde';
+    else resultType = 'conciliado';
+  }
   const resultAmount = Math.abs(finalNetBalance);
 
-  // Handle Desired Amount Input (Mode B)
+  // Handle Desired Amount Input (Only >= grossNetBalance allowed; difference is Bonus)
   const handleDesiredAmountChange = (val: string) => {
     setDesiredNetBalance(val);
-    const target = parseFloat(val);
+    if (isRenditionMode) {
+      setBonusAmount('0');
+      setDesiredAmountError(null);
+      return;
+    }
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setBonusAmount('0');
+      setDesiredAmountError(null);
+      return;
+    }
+    const target = parseFloat(trimmed);
     if (isNaN(target)) {
       setBonusAmount('0');
-      setDiscountAmount('0');
+      setDesiredAmountError('Ingrese un monto numérico válido.');
       return;
     }
     const diff = Number((target - grossNetBalance).toFixed(2));
-    if (diff > 0) {
-      setBonusAmount(diff.toFixed(2));
-      setDiscountAmount('0');
-      setDiscountReason('');
-    } else if (diff < 0) {
+    if (diff < 0) {
       setBonusAmount('0');
-      setDiscountAmount(Math.abs(diff).toFixed(2));
-    } else {
-      setBonusAmount('0');
-      setDiscountAmount('0');
-      setDiscountReason('');
+      setDesiredAmountError(
+        `El monto final no puede ser inferior al saldo base (Bs. ${grossNetBalance.toFixed(2)}). No existen descuentos a motoqueros.`
+      );
+      return;
     }
+    setDesiredAmountError(null);
+    setBonusAmount(diff.toFixed(2));
   };
 
   // Pre-Settlement Validation & Actions
   const validateAdjustments = (): boolean => {
     setErrorMsg(null);
-    if (numericDiscount > 0 && !discountReason.trim()) {
-      setErrorMsg('Debe ingresar obligatoriamente el motivo del descuento aplicado.');
+    if (desiredAmountError) {
+      setErrorMsg(desiredAmountError);
       return false;
     }
     return true;
+  };
+
+  const buildCreateIdempotencyKey = (
+    action: 'create_draft' | 'create_closed' | 'create_and_pay',
+    cutoffIso: string
+  ): string => {
+    const effectiveResultType: 'motojat_paga' | 'motoquero_rinde' | 'conciliado' =
+      resultType === 'motoquero_rinde' || resultType === 'conciliado' ? resultType : 'motojat_paga';
+    const fingerprint = buildSettlementCreateFingerprint({
+      action,
+      driver_id: selectedDriverId,
+      cutoff_at: cutoffIso,
+      ride_ids: (candidateSummary?.rides ?? []).map((r) => r.id),
+      gross_amount: candidateSummary?.gross_amount ?? 0,
+      driver_base_share: driverBaseShare,
+      cash_collected: candidateSummary?.cash_collected ?? 0,
+      qr_collected: candidateSummary?.qr_collected ?? 0,
+      ticket_collected: candidateSummary?.ticket_collected ?? 0,
+      bonus_amount: numericBonus,
+      final_net_balance: finalNetBalance,
+      result_type: effectiveResultType,
+    });
+    const record = resolveStableIdempotencyKey(createIdemRef.current, fingerprint);
+    createIdemRef.current = record;
+    return record.key;
   };
 
   const handleSaveDraft = async () => {
@@ -306,13 +373,17 @@ export default function DriversModulePage() {
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    const cutoffIso = new Date(cutoffAt).toISOString();
+    const idempotencyKey = buildCreateIdempotencyKey('create_draft', cutoffIso);
+
     const { settlementId, error } = await createDriverSettlementAtomic({
       driver_id: selectedDriverId,
-      cutoff_at: new Date(cutoffAt).toISOString(),
+      cutoff_at: cutoffIso,
       bonus_amount: numericBonus,
-      discount_amount: numericDiscount,
-      discount_reason: numericDiscount > 0 ? discountReason.trim() : undefined,
+      discount_amount: 0,
+      discount_reason: undefined,
       status: 'draft',
+      idempotency_key: idempotencyKey,
     });
 
     setIsSubmittingSettlement(false);
@@ -322,6 +393,7 @@ export default function DriversModulePage() {
       return;
     }
 
+    createIdemRef.current = null;
     setSuccessMsg(`Pre-liquidación guardada en estado BORRADOR (Draft ID: ${settlementId?.slice(0, 8)}...).`);
     loadInitialData();
     loadCandidateSummary();
@@ -333,28 +405,35 @@ export default function DriversModulePage() {
   };
 
   const handleConfirmCloseSettlement = async () => {
-    if (!selectedDriverId) return;
+    if (!selectedDriverId || !validateAdjustments()) return;
     setIsSubmittingSettlement(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     const cutoffIso = new Date(cutoffAt).toISOString();
+    const shouldCreateAndPay = !preSettlementsEnabled && resultType === 'motojat_paga';
+    const idempotencyKey = buildCreateIdempotencyKey(
+      shouldCreateAndPay ? 'create_and_pay' : 'create_closed',
+      cutoffIso
+    );
+
     const commonParams = {
       driver_id: selectedDriverId,
       cutoff_at: cutoffIso,
       bonus_amount: numericBonus,
-      discount_amount: numericDiscount,
-      discount_reason: numericDiscount > 0 ? discountReason.trim() : undefined,
+      discount_amount: 0,
+      discount_reason: undefined,
+      idempotency_key: idempotencyKey,
     };
 
     let result;
-    if (preSettlementsEnabled) {
+    if (shouldCreateAndPay) {
+      result = await createAndPayDriverSettlementAtomic(commonParams);
+    } else {
       result = await createDriverSettlementAtomic({
         ...commonParams,
         status: 'closed',
       });
-    } else {
-      result = await createAndPayDriverSettlementAtomic(commonParams);
     }
 
     const { settlementId, error } = result;
@@ -363,21 +442,26 @@ export default function DriversModulePage() {
 
     if (error) {
       setErrorMsg(error.message);
+      setIsConfirmCloseModalOpen(false);
       return;
     }
 
+    createIdemRef.current = null;
     setIsConfirmCloseModalOpen(false);
-    if (preSettlementsEnabled) {
-      setSuccessMsg(`Liquidación CERRADA exitosamente (ID: ${settlementId?.slice(0, 8)}...). El pago podrá ser registrado posteriormente.`);
-    } else {
+    if (shouldCreateAndPay) {
       setSuccessMsg(`Liquidación CERRADA y PAGADA exitosamente (ID: ${settlementId?.slice(0, 8)}...).`);
+    } else if (resultType === 'motoquero_rinde') {
+      setSuccessMsg(`Liquidación CERRADA con RENDICIÓN PENDIENTE (ID: ${settlementId?.slice(0, 8)}...). Registre la recepción cuando el motoquero entregue el efectivo.`);
+    } else if (resultType === 'conciliado') {
+      setSuccessMsg(`Liquidación CERRADA como CONCILIADA (saldo Bs. 0.00, ID: ${settlementId?.slice(0, 8)}...).`);
+    } else {
+      setSuccessMsg(`Liquidación CERRADA exitosamente (ID: ${settlementId?.slice(0, 8)}...). El pago podrá ser registrado posteriormente.`);
     }
 
     // Reset inputs
     setBonusAmount('0');
-    setDiscountAmount('0');
-    setDiscountReason('');
     setDesiredNetBalance('');
+    setDesiredAmountError(null);
 
     loadInitialData();
     loadCandidateSummary();
@@ -421,17 +505,72 @@ export default function DriversModulePage() {
     loadInitialData();
   };
 
+  // Confirm Driver Rendition Reception
+  const handleOpenRenditionModal = (st: DriverSettlementWithDetails) => {
+    const expected = Math.abs(Number(st.final_net_balance ?? 0));
+    setSelectedSettlementForRendition(st);
+    setRenditionAmountInput(expected.toFixed(2));
+    setRenditionReferenceInput('');
+    setRenditionError(null);
+    renditionIdemRef.current = null;
+    setIsRenditionModalOpen(true);
+  };
+
+  const handleConfirmRendition = async () => {
+    if (!selectedSettlementForRendition) return;
+    const expectedAmount = Math.abs(Number(selectedSettlementForRendition.final_net_balance ?? 0));
+    const validation = validateRenditionInput(expectedAmount, renditionAmountInput, renditionReferenceInput);
+    if (!validation.valid) {
+      setRenditionError(validation.error);
+      return;
+    }
+
+    setIsSubmittingRendition(true);
+    setRenditionError(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const fingerprint = buildRenditionConfirmFingerprint({
+      settlement_id: selectedSettlementForRendition.id,
+      received_amount: validation.receivedAmount,
+      rendition_reference: validation.reference,
+    });
+    const idemRecord = resolveStableIdempotencyKey(renditionIdemRef.current, fingerprint);
+    renditionIdemRef.current = idemRecord;
+
+    const { error } = await confirmDriverRenditionAtomic({
+      settlement_id: selectedSettlementForRendition.id,
+      received_amount: validation.receivedAmount,
+      rendition_reference: validation.reference,
+      idempotency_key: idemRecord.key,
+    });
+
+    setIsSubmittingRendition(false);
+
+    if (error) {
+      setRenditionError(error.message);
+      return;
+    }
+
+    renditionIdemRef.current = null;
+    setIsRenditionModalOpen(false);
+    setSuccessMsg(`Rendición recibida y registrada exitosamente (Bs. ${validation.receivedAmount.toFixed(2)}, ref: ${validation.reference}).`);
+    loadInitialData();
+  };
+
   // Void Settlement
   const handleOpenVoidModal = (st: DriverSettlementWithDetails) => {
     setSelectedSettlementForVoid(st);
     setVoidReason('');
+    voidIdemRef.current = null;
     setIsVoidModalOpen(true);
   };
 
   const handleConfirmVoid = async () => {
     if (!selectedSettlementForVoid) return;
-    if (!voidReason.trim()) {
-      setErrorMsg('Debe ingresar la justificación obligatoria para anular la liquidación.');
+    const trimmedReason = voidReason.trim();
+    if (trimmedReason.length < 3) {
+      setErrorMsg('Debe ingresar una justificación de al menos 3 caracteres para anular la liquidación.');
       return;
     }
 
@@ -439,7 +578,18 @@ export default function DriversModulePage() {
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const { error } = await voidDriverSettlementAtomic(selectedSettlementForVoid.id);
+    const fingerprint = buildVoidSettlementFingerprint({
+      settlement_id: selectedSettlementForVoid.id,
+      void_reason: trimmedReason,
+    });
+    const idemRecord = resolveStableIdempotencyKey(voidIdemRef.current, fingerprint);
+    voidIdemRef.current = idemRecord;
+
+    const { error } = await voidDriverSettlementAtomic(
+      selectedSettlementForVoid.id,
+      trimmedReason,
+      idemRecord.key
+    );
     setIsSubmittingVoid(false);
     setIsVoidModalOpen(false);
 
@@ -448,6 +598,7 @@ export default function DriversModulePage() {
       return;
     }
 
+    voidIdemRef.current = null;
     setSuccessMsg('Liquidación ANULADA (Voided). Sus carreras han sido liberadas para futura liquidación.');
     loadInitialData();
   };
@@ -549,12 +700,43 @@ export default function DriversModulePage() {
         {/* TAB 1: FLOTA & PERFILES */}
         {activeTab === 'fleet' && (
           <div className="bg-[#1E293B] rounded-2xl border border-[#334155] overflow-hidden shadow-xl p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#334155]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#334155]">
               <div>
                 <h3 className="text-base font-bold text-white font-heading">Conductores Registrados en MotoJAT</h3>
                 <p className="text-xs text-slate-400">Estado operativo y control de flota en tiempo real</p>
               </div>
+              {!loadingData && drivers.length > 0 && (
+                <div className="text-xs text-slate-400">
+                  Mostrando <strong className="text-white font-semibold">{filteredFleetDrivers.length}</strong> de <strong className="text-white font-semibold">{drivers.length}</strong> motoqueros
+                </div>
+              )}
             </div>
+
+            {/* Buscador inteligente por nombre o número de móvil */}
+            {!loadingData && drivers.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={fleetSearchQuery}
+                  onChange={(e) => setFleetSearchQuery(e.target.value)}
+                  placeholder="Buscar motoquero por nombre o número de móvil..."
+                  aria-label="Buscar motoquero por nombre o número de móvil"
+                  className="w-full bg-[#0F172A] border border-[#334155] rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-[#FDDE12] transition-colors"
+                />
+                {fleetSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setFleetSearchQuery('')}
+                    title="Limpiar búsqueda"
+                    aria-label="Limpiar búsqueda"
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-white p-0.5 rounded transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {loadingData ? (
               <div className="p-12 text-center text-slate-400 flex flex-col items-center gap-3">
@@ -563,9 +745,20 @@ export default function DriversModulePage() {
               </div>
             ) : drivers.length === 0 ? (
               <p className="p-8 text-center text-slate-400 text-xs">No hay conductores registrados en el sistema.</p>
+            ) : filteredFleetDrivers.length === 0 ? (
+              <div className="p-8 text-center bg-[#0F172A] border border-[#334155] rounded-xl space-y-3">
+                <p className="text-sm font-semibold text-white">No se encontraron motoqueros con ese nombre o número de móvil</p>
+                <button
+                  type="button"
+                  onClick={() => setFleetSearchQuery('')}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  Limpiar búsqueda
+                </button>
+              </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {drivers.map((drv) => (
+                {filteredFleetDrivers.map((drv) => (
                   <div key={drv.id} className="bg-[#0F172A] border border-[#334155] rounded-xl p-4 space-y-3 shadow-md">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
@@ -744,138 +937,142 @@ export default function DriversModulePage() {
                   </div>
                 </div>
 
-                {/* Adjustments & Dual Mode Panel */}
-                <div className="bg-[#1E293B] p-6 rounded-2xl border border-[#334155] shadow-xl space-y-4">
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#334155]">
-                    <div>
-                      <h4 className="font-bold text-white text-sm font-heading flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-[#FDDE12]" />
-                        <span>Ajustes Financieros (Bonos & Descuentos)</span>
-                      </h4>
-                      <p className="text-xs text-slate-400">Modifica el saldo neto sin romper la fórmula base 80/20</p>
-                    </div>
-
-                    {/* Mode Toggle */}
-                    <div className="flex items-center gap-1 bg-[#0F172A] p-1 rounded-xl border border-[#334155] text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setInputMode('desired_amount')}
-                        className={`px-3.5 py-1.5 rounded-lg font-bold transition-all ${
-                          inputMode === 'desired_amount' ? 'bg-[#FDDE12] text-[#0F172A] shadow-sm' : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        Fijar Monto Final
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInputMode('direct')}
-                        className={`px-3.5 py-1.5 rounded-lg font-bold transition-all ${
-                          inputMode === 'direct' ? 'bg-[#FDDE12] text-[#0F172A] shadow-sm' : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        Ajustar con Bono/Descuento
-                      </button>
-                    </div>
+                {/* Ajuste de Liquidación (Bono) o Modo Rendición */}
+                {!hasPendingRides ? null : isRenditionMode ? (
+                  <div className="bg-rose-500/10 p-6 rounded-2xl border border-rose-500/30 shadow-xl space-y-2">
+                    <h4 className="font-bold text-rose-300 text-sm font-heading flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400" />
+                      <span>Modo Rendición a MotoJAT</span>
+                    </h4>
+                    <p className="text-xs text-slate-200 leading-relaxed">
+                      El motoquero cobró en mano (Efectivo + QR) un importe superior a su participación del 80%, por lo que debe rendir{' '}
+                      <strong className="font-mono text-rose-300">Bs. {Math.abs(grossNetBalance).toFixed(2)}</strong> a MotoJAT.
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      En modo de rendición no se habilita monto final a pagar ni bonos adicionales.
+                    </p>
                   </div>
-
-                  {inputMode === 'direct' ? (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                ) : (
+                  <div className="bg-[#1E293B] p-6 rounded-2xl border border-[#334155] shadow-xl space-y-4">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-[#334155]">
                       <div>
-                        <label className="block text-xs text-slate-300 font-semibold mb-1">🟢 Bono Adicional (Bs.):</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={bonusAmount}
-                          onChange={(e) => setBonusAmount(e.target.value)}
-                          className="w-full bg-[#0F172A] border border-[#334155] text-emerald-400 text-xs rounded-xl px-3.5 py-2 font-mono font-bold focus:outline-none focus:border-emerald-500"
-                          placeholder="0.00"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 font-semibold mb-1">🔴 Descuento (Bs.):</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={discountAmount}
-                          onChange={(e) => setDiscountAmount(e.target.value)}
-                          className="w-full bg-[#0F172A] border border-[#334155] text-rose-400 text-xs rounded-xl px-3.5 py-2 font-mono font-bold focus:outline-none focus:border-rose-500"
-                          placeholder="0.00"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs text-slate-300 font-semibold mb-1">
-                          Motivo del Descuento {numericDiscount > 0 && <span className="text-rose-400 font-bold">* Obligatorio</span>}:
-                        </label>
-                        <input
-                          type="text"
-                          value={discountReason}
-                          onChange={(e) => setDiscountReason(e.target.value)}
-                          disabled={numericDiscount <= 0}
-                          className={`w-full bg-[#0F172A] border text-xs rounded-xl px-3.5 py-2 focus:outline-none ${
-                            numericDiscount > 0 && !discountReason.trim()
-                              ? 'border-rose-500 text-rose-300 placeholder-rose-500/50'
-                              : 'border-[#334155] text-white'
-                          } disabled:opacity-40`}
-                          placeholder={numericDiscount > 0 ? 'Ej: Multa por inasistencia o cobro indebido' : 'No requiere motivo'}
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs text-slate-300 font-semibold mb-1">
-                          🎯 Monto Neto Final Deseado a Liquidad (Bs.):
-                        </label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={desiredNetBalance}
-                          onChange={(e) => handleDesiredAmountChange(e.target.value)}
-                          className="w-full bg-[#0F172A] border border-[#FDDE12]/50 text-[#FDDE12] text-xs rounded-xl px-3.5 py-2 font-mono font-bold focus:outline-none focus:border-[#FDDE12]"
-                          placeholder={`Saldo Base: ${grossNetBalance.toFixed(2)}`}
-                        />
-                        <p className="text-[10px] text-slate-400 mt-1">
-                          Calcula automáticamente Bono (Bs. {numericBonus.toFixed(2)}) o Descuento (Bs. {numericDiscount.toFixed(2)}).
+                        <h4 className="font-bold text-white text-sm font-heading flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-[#FDDE12]" />
+                          <span>Ajuste de Liquidación (Bono)</span>
+                        </h4>
+                        <p className="text-xs text-slate-400">
+                          Opcional: fija un monto final igual o superior al saldo base sin alterar el reparto 80/20
                         </p>
                       </div>
 
-                      {numericDiscount > 0 && (
+                      {/* Mode Toggle */}
+                      <div className="flex items-center gap-1 bg-[#0F172A] p-1 rounded-xl border border-[#334155] text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInputMode('desired_amount');
+                            setDesiredAmountError(null);
+                          }}
+                          className={`px-3.5 py-1.5 rounded-lg font-bold transition-all ${
+                            inputMode === 'desired_amount' ? 'bg-[#FDDE12] text-[#0F172A] shadow-sm' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Fijar Monto Final
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInputMode('direct');
+                            setDesiredAmountError(null);
+                          }}
+                          className={`px-3.5 py-1.5 rounded-lg font-bold transition-all ${
+                            inputMode === 'direct' ? 'bg-[#FDDE12] text-[#0F172A] shadow-sm' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Ingresar Bono Directo
+                        </button>
+                      </div>
+                    </div>
+
+                    {inputMode === 'direct' ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
-                          <label className="block text-xs text-slate-300 font-semibold mb-1">
-                            Motivo del Descuento Auto-calculado <span className="text-rose-400 font-bold">* Obligatorio</span>:
-                          </label>
+                          <label className="block text-xs text-slate-300 font-semibold mb-1">Bono Adicional (Bs.):</label>
                           <input
-                            type="text"
-                            value={discountReason}
-                            onChange={(e) => setDiscountReason(e.target.value)}
-                            className="w-full bg-[#0F172A] border border-rose-500 text-xs text-white rounded-xl px-3.5 py-2 focus:outline-none"
-                            placeholder="Ej: Ajuste acordado por diferencia de caja"
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={bonusAmount}
+                            onChange={(e) => setBonusAmount(e.target.value)}
+                            className="w-full bg-[#0F172A] border border-[#334155] text-emerald-400 text-xs rounded-xl px-3.5 py-2 font-mono font-bold focus:outline-none focus:border-emerald-500"
+                            placeholder="0.00"
                           />
                         </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        <div className="flex items-end">
+                          <p className="text-[11px] text-slate-400">
+                            El bono es opcional y se suma al saldo base positivo ({`Bs. ${grossNetBalance.toFixed(2)}`}).
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs text-slate-300 font-semibold mb-1">
+                            Monto Final a Pagar al Motoquero (Bs.):
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={grossNetBalance.toFixed(2)}
+                            value={desiredNetBalance}
+                            onChange={(e) => handleDesiredAmountChange(e.target.value)}
+                            className={`w-full bg-[#0F172A] border text-xs rounded-xl px-3.5 py-2 font-mono font-bold focus:outline-none ${
+                              desiredAmountError
+                                ? 'border-rose-500 text-rose-300'
+                                : 'border-[#FDDE12]/50 text-[#FDDE12] focus:border-[#FDDE12]'
+                            }`}
+                            placeholder={`Mínimo saldo base: Bs. ${grossNetBalance.toFixed(2)}`}
+                          />
+                          {desiredAmountError ? (
+                            <p className="text-[11px] text-rose-400 mt-1 font-medium">{desiredAmountError}</p>
+                          ) : (
+                            <p className="text-[11px] text-emerald-400 mt-1 font-mono">
+                              Bono calculado automáticamente: Bs. {numericBonus.toFixed(2)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* RESULT BANNER (Dynamic Final Net Balance) */}
                 <div className="p-6 bg-[#1E293B] border-2 border-[#334155] rounded-2xl shadow-xl flex flex-col md:flex-row items-stretch justify-between gap-6">
                   <div className="flex-1 space-y-2">
                     <span className="text-xs text-slate-400 font-semibold uppercase tracking-wider">
-                      SALDO NETO FINAL [S = (T × 0.80) - EFECTIVO + BONO - DESCUENTO]
+                      SALDO NETO FINAL [S = (T × 0.80) - EFECTIVO - QR + BONO]
                     </span>
+
+                    {resultType === 'sin_carreras' && (
+                      <div className="mt-1 space-y-1">
+                        <h3 className="text-xl font-extrabold text-slate-300 flex items-center gap-2 font-heading">
+                          <Clock className="w-6 h-6 flex-shrink-0 text-slate-400" />
+                          <span>Sin carreras pendientes</span>
+                        </h3>
+                        <p className="text-xs text-slate-400">
+                          Este motoquero no tiene carreras completadas disponibles para liquidar hasta el corte seleccionado.
+                        </p>
+                      </div>
+                    )}
 
                     {resultType === 'motojat_paga' && (
                       <div className="mt-1 space-y-1">
                         <h3 className="text-xl font-extrabold text-emerald-400 flex items-center gap-2 font-heading">
                           <CheckCircle2 className="w-6 h-6 flex-shrink-0" />
-                          <span>MOTOJAT DEBE PAGAR AL MOTOQUERO: Bs. {resultAmount.toFixed(2)}</span>
+                          <span>MotoJAT paga: Bs. {resultAmount.toFixed(2)}</span>
                         </h3>
                         <p className="text-xs text-slate-300">
-                          El conductor cobró en mano un importe inferior a su ganancia 80% ajustada. Central le abonará este saldo a favor.
+                          El conductor cobró en mano un importe inferior a su participación del 80%. MotoJAT pagará este saldo a favor.
                         </p>
                       </div>
                     )}
@@ -884,10 +1081,10 @@ export default function DriversModulePage() {
                       <div className="mt-1 space-y-1">
                         <h3 className="text-xl font-extrabold text-rose-400 flex items-center gap-2 font-heading">
                           <AlertCircle className="w-6 h-6 flex-shrink-0" />
-                          <span>EL MOTOQUERO DEBE RENDIR A MOTOJAT: Bs. {resultAmount.toFixed(2)}</span>
+                          <span>Motoquero rinde: Bs. {resultAmount.toFixed(2)}</span>
                         </h3>
                         <p className="text-xs text-slate-300">
-                          El conductor cobró en mano un importe superior a su ganancia 80% ajustada. Debe rendir el excedente a Central.
+                          El motoquero cobró en Efectivo/QR más que su 80% y debe entregar Bs. {resultAmount.toFixed(2)} a MotoJAT.
                         </p>
                       </div>
                     )}
@@ -896,9 +1093,9 @@ export default function DriversModulePage() {
                       <div className="mt-1 space-y-1">
                         <h3 className="text-xl font-extrabold text-sky-400 flex items-center gap-2 font-heading">
                           <ShieldCheck className="w-6 h-6 flex-shrink-0" />
-                          <span>LIQUIDACIÓN CONCILIADA EN CERO: Bs. 0.00</span>
+                          <span>Conciliado: Bs. 0.00</span>
                         </h3>
-                        <p className="text-xs text-slate-300">Las rendiciones coinciden exactamente con el 80% ajustado.</p>
+                        <p className="text-xs text-slate-300">Los cobros en mano coinciden exactamente con el 80% del motoquero.</p>
                       </div>
                     )}
                   </div>
@@ -916,32 +1113,51 @@ export default function DriversModulePage() {
                       <span>QR cobrado (-):</span>
                       <span className="font-mono font-bold text-amber-300">Bs. {candidateSummary.qr_collected.toFixed(2)}</span>
                     </div>
-                    <div className="flex justify-between text-slate-400 border-b border-slate-800 pb-1.5">
-                      <span>Bono (+):</span>
-                      <span className="font-mono font-bold text-emerald-300">Bs. {numericBonus.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between text-slate-400 border-b border-slate-800 pb-1.5">
-                      <span>Descuento (-):</span>
-                      <span className="font-mono font-bold text-rose-400">Bs. {numericDiscount.toFixed(2)}</span>
-                    </div>
+                    {hasPendingRides && !isRenditionMode && (
+                      <div className="flex justify-between text-slate-400 border-b border-slate-800 pb-1.5">
+                        <span>Bono (+):</span>
+                        <span className="font-mono font-bold text-emerald-300">Bs. {numericBonus.toFixed(2)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-white font-bold pt-0.5">
-                      <span>Saldo Neto Final (S):</span>
-                      <span className="font-mono font-extrabold text-lg text-[#FDDE12]">Bs. {finalNetBalance.toFixed(2)}</span>
+                      <span>{isRenditionMode ? 'Rendición a MotoJAT:' : 'Saldo Neto Final (S):'}</span>
+                      <span className={`font-mono font-extrabold text-lg ${isRenditionMode ? 'text-rose-400' : 'text-[#FDDE12]'}`}>
+                        Bs. {resultAmount.toFixed(2)}
+                      </span>
                     </div>
                   </div>
                 </div>
 
                 {/* Pre-Settlement Actions */}
                 <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={isSubmittingSettlement || candidateSummary.total_rides === 0}
-                    onClick={handleOpenConfirmCloseModal}
-                    className="px-6 py-3 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-extrabold rounded-xl text-xs flex items-center gap-2 transition-all shadow-lg disabled:opacity-40"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{preSettlementsEnabled ? 'Confirmar y Cerrar Liquidación' : 'Confirmar y Pagar Liquidación'}</span>
-                  </button>
+                  {!canManageSettlements && currentUserRole && (
+                    <span className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 px-3 py-2 rounded-xl">
+                      Solo SUPERADMIN, ADMIN o SUPERVISOR pueden crear o gestionar liquidaciones.
+                    </span>
+                  )}
+                  {canManageSettlements && (
+                    <button
+                      type="button"
+                      disabled={
+                        isSubmittingSettlement ||
+                        candidateSummary.total_rides === 0 ||
+                        Boolean(desiredAmountError)
+                      }
+                      onClick={handleOpenConfirmCloseModal}
+                      className="px-6 py-3 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-extrabold rounded-xl text-xs flex items-center gap-2 transition-all shadow-lg disabled:opacity-40"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {isRenditionMode
+                          ? 'Confirmar y Cerrar Rendición'
+                          : resultType === 'conciliado'
+                            ? 'Confirmar y Cerrar Conciliado'
+                            : preSettlementsEnabled
+                              ? 'Confirmar y Cerrar Liquidación'
+                              : 'Confirmar y Pagar Liquidación'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Table of Candidate Rides */}
@@ -1062,7 +1278,13 @@ export default function DriversModulePage() {
                           <td className="py-3.5 px-4 font-mono font-bold text-white">Bs. {Number(st.gross_amount).toFixed(2)}</td>
                           <td className="py-3.5 px-4 font-mono text-purple-400">Bs. {Number(st.central_commission_amount).toFixed(2)}</td>
                           <td className="py-3.5 px-4 font-mono text-emerald-400 font-bold">Bs. {Number(st.driver_payout_amount).toFixed(2)}</td>
-                          <td className="py-3.5 px-4 font-mono text-[#FDDE12] font-extrabold">Bs. {Number(netBal).toFixed(2)}</td>
+                          <td className="py-3.5 px-4 font-mono font-extrabold">
+                            {Number(netBal) < -0.009 ? (
+                              <span className="text-rose-400">Rinde Bs. {Math.abs(Number(netBal)).toFixed(2)}</span>
+                            ) : (
+                              <span className="text-[#FDDE12]">Bs. {Number(netBal).toFixed(2)}</span>
+                            )}
+                          </td>
                           
                           {/* Settlement Status */}
                           <td className="py-3.5 px-4">
@@ -1079,11 +1301,22 @@ export default function DriversModulePage() {
 
                           {/* Payment Status */}
                           <td className="py-3.5 px-4">
-                            {payStatus === 'paid' ? (
-                              <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 rounded text-[10px] font-bold">PAID</span>
-                            ) : (
-                              <span className="px-2 py-0.5 bg-amber-500/10 text-amber-300 border border-amber-500/30 rounded text-[10px] font-bold">PENDING</span>
-                            )}
+                            {(() => {
+                              const badge = formatSettlementPaymentStatus(payStatus, st.result_type);
+                              const toneClass =
+                                badge.tone === 'emerald'
+                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                  : badge.tone === 'rose'
+                                    ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                    : badge.tone === 'sky'
+                                      ? 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                                      : 'bg-amber-500/10 text-amber-300 border-amber-500/30';
+                              return (
+                                <span className={`px-2 py-0.5 border rounded text-[10px] font-bold uppercase ${toneClass}`}>
+                                  {badge.label}
+                                </span>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4 text-slate-400 text-[11px]">
@@ -1105,7 +1338,7 @@ export default function DriversModulePage() {
                                 <span>Detalle</span>
                               </button>
 
-                              {stStatus === 'draft' && (
+                              {canManageSettlements && stStatus === 'draft' && (
                                 <button
                                   onClick={() => handleConfirmDraftToClosed(st.id)}
                                   title="Confirmar Borrador a Cerrado"
@@ -1115,7 +1348,7 @@ export default function DriversModulePage() {
                                 </button>
                               )}
 
-                              {stStatus === 'closed' && payStatus === 'pending_payment' && (
+                              {canManageSettlements && stStatus === 'closed' && payStatus === 'pending_payment' && st.result_type !== 'conciliado' && (
                                 <button
                                   onClick={() => handleOpenPaymentModal(st)}
                                   title="Registrar Pago"
@@ -1126,7 +1359,22 @@ export default function DriversModulePage() {
                                 </button>
                               )}
 
-                              {stStatus === 'closed' && payStatus === 'pending_payment' && (
+                              {canManageSettlements && stStatus === 'closed' && payStatus === 'pending_rendition' && (
+                                <button
+                                  onClick={() => handleOpenRenditionModal(st)}
+                                  title="Registrar Recepción de Rendición"
+                                  className="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-lg text-[11px] font-bold flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Rendición</span>
+                                </button>
+                              )}
+
+                              {canManageSettlements && (stStatus === 'draft' ||
+                                (stStatus === 'closed' &&
+                                  (payStatus === 'pending_payment' ||
+                                    payStatus === 'pending_rendition' ||
+                                    payStatus === 'not_applicable'))) && (
                                 <button
                                   onClick={() => handleOpenVoidModal(st)}
                                   title="Anular Liquidación"
@@ -1197,16 +1445,6 @@ export default function DriversModulePage() {
                 <span className="text-slate-400">Bono (+):</span>
                 <span className="font-mono text-emerald-300 font-bold">Bs. {numericBonus.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between border-b border-[#334155] pb-2">
-                <span className="text-slate-400">Descuento (-):</span>
-                <span className="font-mono text-rose-400 font-bold">Bs. {numericDiscount.toFixed(2)}</span>
-              </div>
-              {numericDiscount > 0 && (
-                <div className="border-b border-[#334155] pb-2">
-                  <span className="text-slate-400 block">Motivo de Descuento:</span>
-                  <span className="text-rose-300 font-semibold italic">{discountReason}</span>
-                </div>
-              )}
               <div className="flex justify-between pt-1 font-extrabold text-sm">
                 <span className="text-white">Resultado Final:</span>
                 <span className="text-[#FDDE12] font-mono">
@@ -1221,9 +1459,13 @@ export default function DriversModulePage() {
               <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold text-white">
-                  {preSettlementsEnabled
-                    ? `Al confirmar, las ${candidateSummary.total_rides} carreras seleccionadas quedarán cerradas. El pago podrá ser registrado posteriormente.`
-                    : `Al confirmar, las ${candidateSummary.total_rides} carreras seleccionadas quedarán cerradas y el pago al motoquero por Bs. ${finalNetBalance.toFixed(2)} será registrado inmediatamente.`}
+                  {resultType === 'conciliado'
+                    ? 'Las liquidaciones quedarán cerradas como conciliadas en Bs. 0,00 (sin movimiento monetario).'
+                    : isRenditionMode
+                      ? `Al confirmar, las ${candidateSummary.total_rides} carreras seleccionadas quedarán cerradas con rendición pendiente del motoquero por Bs. ${resultAmount.toFixed(2)}.`
+                      : preSettlementsEnabled
+                        ? `Al confirmar, las ${candidateSummary.total_rides} carreras seleccionadas quedarán cerradas. El pago podrá ser registrado posteriormente.`
+                        : `Al confirmar, las ${candidateSummary.total_rides} carreras seleccionadas quedarán cerradas y el pago al motoquero por Bs. ${resultAmount.toFixed(2)} será registrado inmediatamente.`}
                 </p>
                 <p className="text-[10px] text-amber-200/80 mt-0.5">
                   Verifica los importes antes de confirmar. Esta operación es definitiva.
@@ -1265,7 +1507,9 @@ export default function DriversModulePage() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white font-heading">
-                    Registrar Pago de Liquidación
+                    {Number(selectedSettlementForPayment.final_net_balance ?? 0) < -0.009
+                      ? 'Registrar Recepción de Rendición'
+                      : 'Registrar Pago de Liquidación'}
                   </h3>
                   <p className="text-xs text-slate-400">Móvil #{selectedSettlementForPayment.driver?.movil_number}</p>
                 </div>
@@ -1288,8 +1532,14 @@ export default function DriversModulePage() {
                 <span className="text-emerald-400 font-bold">Bs. {Number(selectedSettlementForPayment.driver_payout_amount).toFixed(2)}</span>
               </div>
               <div className="flex justify-between pt-2 border-t border-[#334155]">
-                <span className="text-white font-bold">Saldo Neto Final:</span>
-                <span className="text-[#FDDE12] font-bold text-sm">Bs. {Number(selectedSettlementForPayment.final_net_balance ?? selectedSettlementForPayment.driver_payout_amount).toFixed(2)}</span>
+                <span className="text-white font-bold">
+                  {Number(selectedSettlementForPayment.final_net_balance ?? 0) < -0.009
+                    ? 'Rendición a recibir:'
+                    : 'Saldo Neto Final:'}
+                </span>
+                <span className={`font-bold text-sm ${Number(selectedSettlementForPayment.final_net_balance ?? 0) < -0.009 ? 'text-rose-400' : 'text-[#FDDE12]'}`}>
+                  Bs. {Math.abs(Number(selectedSettlementForPayment.final_net_balance ?? selectedSettlementForPayment.driver_payout_amount)).toFixed(2)}
+                </span>
               </div>
             </div>
 
@@ -1310,6 +1560,101 @@ export default function DriversModulePage() {
               >
                 {isSubmittingPayment && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>Confirmar Pago (Mark as Paid)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2B: RECEPCIÓN DE RENDICIÓN */}
+      {isRenditionModalOpen && selectedSettlementForRendition && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5 animate-scaleUp">
+            <div className="flex items-center justify-between pb-3 border-b border-[#334155]">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white font-heading">
+                    Registrar Recepción de Rendición
+                  </h3>
+                  <p className="text-xs text-slate-400">Móvil #{selectedSettlementForRendition.driver?.movil_number}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsRenditionModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#0F172A] border border-[#334155] rounded-xl p-4 space-y-2 text-xs font-mono">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Facturación Bruta:</span>
+                <span className="text-white font-bold">Bs. {Number(selectedSettlementForRendition.gross_amount).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-[#334155]">
+                <span className="text-white font-bold">Rendición Esperada:</span>
+                <span className="font-bold text-sm text-rose-400">
+                  Bs. {Math.abs(Number(selectedSettlementForRendition.final_net_balance ?? 0)).toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-slate-300 font-semibold mb-1">
+                  Monto Recibido (Bs.) <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={renditionAmountInput}
+                  onChange={(e) => setRenditionAmountInput(e.target.value)}
+                  className="w-full bg-[#0F172A] border border-[#334155] text-xs text-white rounded-xl p-2.5 font-mono focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 font-semibold mb-1">
+                  Referencia / Comprobante <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={renditionReferenceInput}
+                  onChange={(e) => setRenditionReferenceInput(e.target.value)}
+                  placeholder="Ej: REC-CAJA-001 o Nro. Transferencia"
+                  className="w-full bg-[#0F172A] border border-[#334155] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              {renditionError && (
+                <div className="p-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-[11px] text-rose-300">
+                  {renditionError}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsRenditionModalOpen(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                disabled={isSubmittingRendition}
+                onClick={handleConfirmRendition}
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md disabled:opacity-40"
+              >
+                {isSubmittingRendition && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Confirmar Rendición Recibida</span>
               </button>
             </div>
           </div>
@@ -1367,7 +1712,7 @@ export default function DriversModulePage() {
 
               <button
                 type="button"
-                disabled={isSubmittingVoid || !voidReason.trim()}
+                disabled={isSubmittingVoid || voidReason.trim().length < 3}
                 onClick={handleConfirmVoid}
                 className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md disabled:opacity-40"
               >
@@ -1432,8 +1777,10 @@ export default function DriversModulePage() {
                 <span className="font-bold text-white uppercase">{selectedSettlementForDetail.settlement_status || selectedSettlementForDetail.status}</span>
               </div>
               <div>
-                <span className="text-slate-400 block text-[10px]">Estado de Pago:</span>
-                <span className="font-bold text-emerald-400 uppercase">{selectedSettlementForDetail.payment_status || 'pending_payment'}</span>
+                <span className="text-slate-400 block text-[10px]">Estado de Pago / Rendición:</span>
+                <span className="font-bold text-emerald-400 uppercase">
+                  {formatSettlementPaymentStatus(selectedSettlementForDetail.payment_status, selectedSettlementForDetail.result_type).label}
+                </span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Operador Responsable:</span>
@@ -1446,6 +1793,21 @@ export default function DriversModulePage() {
                 </span>
               </div>
             </div>
+
+            {(selectedSettlementForDetail.rendition_reference || selectedSettlementForDetail.void_reason) && (
+              <div className="p-3 bg-[#0F172A] border border-[#334155] rounded-xl text-xs space-y-1.5">
+                {selectedSettlementForDetail.rendition_reference && (
+                  <p className="text-sky-300">
+                    <span className="font-bold">Rendición Recibida:</span> Bs. {Number(selectedSettlementForDetail.rendition_received_amount ?? 0).toFixed(2)} — Ref: <span className="font-mono">{selectedSettlementForDetail.rendition_reference}</span>
+                  </p>
+                )}
+                {selectedSettlementForDetail.void_reason && (
+                  <p className="text-rose-300">
+                    <span className="font-bold">Motivo de Anulación:</span> {selectedSettlementForDetail.void_reason}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Adjustments Info */}
             {((selectedSettlementForDetail.bonus_amount || 0) > 0 || (selectedSettlementForDetail.discount_amount || 0) > 0) && (
@@ -1493,32 +1855,48 @@ export default function DriversModulePage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#334155] bg-[#0F172A]/50 text-slate-300">
-                      {detailItems.map((item) => (
-                        <tr key={item.id} className={item.is_voided ? 'opacity-40 bg-rose-950/20' : ''}>
-                          <td className="py-2.5 px-3 font-mono font-bold text-sky-400">{item.ride_code}</td>
-                          <td className="py-2.5 px-3">
-                            <span className="font-semibold text-white block">{item.requester_person || 'Cliente'}</span>
-                            <span className="text-[10px] text-indigo-300">{item.requester_company}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-[11px] text-slate-400">
-                            <span className="line-clamp-1">{item.pickup_address} → {item.destination_address}</span>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="px-2 py-0.5 bg-slate-800 text-slate-200 rounded text-[10px]">
-                              {item.payment_method}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold text-white">
-                            Bs. {Number(item.gross_fare).toFixed(2)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-emerald-400 font-bold">
-                            Bs. {Number(item.driver_share_amount).toFixed(2)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-purple-400">
-                            Bs. {Number(item.central_commission_amount).toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
+                      {detailItems.map((item) => {
+                        const rideCode = item.ride?.ride_code || item.ride_code || item.ride_id.slice(0, 8);
+                        const requesterPerson = item.ride?.requester_person || item.requester_person || 'Cliente';
+                        const requesterCompany = item.ride?.requester_company || item.requester_company || '';
+                        const pickupAddress = item.ride?.pickup_address || item.pickup_address || '—';
+                        const destinationAddress = item.ride?.destination_address || item.destination_address || '—';
+                        const paymentMethod = item.payment_method_snapshot || item.payment_method || '—';
+                        const grossFare = Number(item.fare_amount_snapshot ?? item.gross_fare ?? 0);
+                        const driverShare = Number(item.driver_share_snapshot ?? item.driver_share_amount ?? 0);
+                        const centralShare = Number(
+                          item.central_commission_amount ?? Math.max(0, grossFare - driverShare)
+                        );
+
+                        return (
+                          <tr key={item.id} className={item.is_voided ? 'opacity-40 bg-rose-950/20' : ''}>
+                            <td className="py-2.5 px-3 font-mono font-bold text-sky-400">{rideCode}</td>
+                            <td className="py-2.5 px-3">
+                              <span className="font-semibold text-white block">{requesterPerson}</span>
+                              {requesterCompany && (
+                                <span className="text-[10px] text-indigo-300">{requesterCompany}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-[11px] text-slate-400">
+                              <span className="line-clamp-1">{pickupAddress} → {destinationAddress}</span>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="px-2 py-0.5 bg-slate-800 text-slate-200 rounded text-[10px]">
+                                {paymentMethod}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-white">
+                              Bs. {grossFare.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-emerald-400 font-bold">
+                              Bs. {driverShare.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-purple-400">
+                              Bs. {centralShare.toFixed(2)}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

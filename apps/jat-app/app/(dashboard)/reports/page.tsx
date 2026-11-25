@@ -2,21 +2,37 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
-import { 
-  getExecutiveMetrics, 
-  getDriverPerformanceReport, 
-  getCompanyPerformanceReport, 
-  getDailyMovementLogs, 
+import {
+  getExecutiveMetrics,
+  getMonthlyBillingEvolution,
+  getWeeklyBillingEvolution,
+  getDriverPerformanceReport,
+  getCompanyPerformanceReport,
+  getCompanyDebtRankingPage,
+  getDailyMovementLogs,
   exportExecutiveReportCSV,
   savePeriodClosing,
-  ExecutiveMetrics, 
-  DriverPerformanceReport, 
-  CompanyPerformanceReport, 
-  DailyMovementRow 
+  ExecutiveMetrics,
+  DriverPerformanceReport,
+  CompanyPerformanceReport,
+  DailyMovementRow,
 } from '@/lib/services/executive-reports';
-import { getRideReassignments } from '@/lib/services/rides';
+import {
+  buildPaymentPieSlices,
+  getLaPazDateString,
+  getLaPazDayBoundsIso,
+  getLaPazPeriodDateStrings,
+  MonthlyBillingRow,
+  PaginatedCompanyDebtResult,
+  sortAndSliceDriverRanking,
+  WeeklyBillingRow,
+} from '@/lib/reports/dashboard-kpis';
+import { PaymentMethodDonutChart, BillingEvolutionChart } from '@/components/reports/ReportsCharts';
+import DriverReportPanel from '@/components/reports/DriverReportPanel';
+import ReassignmentsReportPanel from '@/components/reports/ReassignmentsReportPanel';
+import GlobalClosingPanel from '@/components/reports/GlobalClosingPanel';
 import DateRangePicker from '@/components/ui/DateRangePicker';
-import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
+import { formatDateToIsoString, getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import { 
   BarChart3, 
   TrendingUp, 
@@ -44,10 +60,11 @@ import CompanyAccountTab from '@/app/(dashboard)/clients/companies/[companyId]/c
 
 export default function ExecutiveReportsPage() {
   const [metrics, setMetrics] = useState<ExecutiveMetrics | null>(null);
+  const [monthlyEvolution, setMonthlyEvolution] = useState<MonthlyBillingRow[]>([]);
+  const [weeklyEvolution, setWeeklyEvolution] = useState<WeeklyBillingRow[]>([]);
   const [driverReport, setDriverReport] = useState<DriverPerformanceReport[]>([]);
   const [companyReport, setCompanyReport] = useState<CompanyPerformanceReport[]>([]);
   const [dailyLogs, setDailyLogs] = useState<DailyMovementRow[]>([]);
-  const [reassignments, setReassignments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -55,10 +72,27 @@ export default function ExecutiveReportsPage() {
   // Tabs: 'kpis' | 'daily' | 'drivers' | 'companies' | 'reassignments' | 'close'
   const [activeTab, setActiveTab] = useState<'kpis' | 'daily' | 'drivers' | 'companies' | 'reassignments' | 'close'>('kpis');
 
-  // Period Selector
-  const [periodPreset, setPeriodPreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  // Period Selector (internal America/La_Paz)
+  type PeriodPreset = 'today' | 'week' | 'month' | 'quarter' | 'semester' | 'year' | 'custom';
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('today');
+  const [startDate, setStartDate] = useState<string>(() => getLaPazDateString(new Date()));
+  const [endDate, setEndDate] = useState<string>(() => getLaPazDateString(new Date()));
+
+  // Rankings Controls (independent of Dashboard period selector)
+  const [driverRankMetric, setDriverRankMetric] = useState<'rides' | 'billing'>('billing');
+  const [driverRankOrder, setDriverRankOrder] = useState<'desc' | 'asc'>('desc');
+  const [driverRankPeriod, setDriverRankPeriod] = useState<'week' | 'month' | 'year'>('month');
+  const [driverRankRows, setDriverRankRows] = useState<DriverPerformanceReport[]>([]);
+  const [loadingDriverRank, setLoadingDriverRank] = useState<boolean>(false);
+
+  const [companyRankOrder, setCompanyRankOrder] = useState<'desc' | 'asc'>('desc');
+  const [companyRankPage, setCompanyRankPage] = useState<number>(1);
+  const [companyRankResult, setCompanyRankResult] =
+    useState<PaginatedCompanyDebtResult<CompanyPerformanceReport> | null>(null);
+  const [loadingCompanyRank, setLoadingCompanyRank] = useState<boolean>(false);
+
+  // Independent Annual Statement Modal (Etapa 2)
+  const [isAnnualStatementModalOpen, setIsAnnualStatementModalOpen] = useState(false);
 
   // Global Closing Modal State
   const [isClosingModalOpen, setIsClosingModalOpen] = useState(false);
@@ -86,48 +120,54 @@ export default function ExecutiveReportsPage() {
     return 'all';
   };
 
+  const activeYear = Number((periodPreset === 'custom' ? endDate : getLaPazDateString(new Date())).slice(0, 4)) || new Date().getFullYear();
+
+  const resolvedRangeStrings = (() => {
+    const todayStr = getLaPazDateString(new Date());
+    if (periodPreset === 'today') return { startStr: todayStr, endStr: todayStr };
+    if (periodPreset === 'week') {
+      const ref = new Date(`${todayStr}T12:00:00.000-04:00`);
+      const { startOfWeek, endOfWeek } = getJatOperationalWeek(ref);
+      return { startStr: formatDateToIsoString(startOfWeek), endStr: formatDateToIsoString(endOfWeek) };
+    }
+    if (periodPreset === 'custom') return { startStr: startDate, endStr: endDate };
+    return getLaPazPeriodDateStrings(todayStr, periodPreset);
+  })();
+
+  // Weekly chart uses current month when 'today' or 'week' is selected, or the active range otherwise
+  const weeklyChartRange = (() => {
+    const todayStr = getLaPazDateString(new Date());
+    if (periodPreset === 'today' || periodPreset === 'week') {
+      return getLaPazPeriodDateStrings(todayStr, 'month');
+    }
+    return resolvedRangeStrings;
+  })();
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
 
-    let startIso: string | undefined = undefined;
-    let endIso: string | undefined = undefined;
-    const now = new Date();
-
-    if (periodPreset === 'today') {
-      startIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0).toISOString();
-      endIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
-    } else if (periodPreset === 'yesterday') {
-      const yest = new Date(now);
-      yest.setDate(now.getDate() - 1);
-      startIso = new Date(yest.getFullYear(), yest.getMonth(), yest.getDate(), 0, 0, 0).toISOString();
-      endIso = new Date(yest.getFullYear(), yest.getMonth(), yest.getDate(), 23, 59, 59, 999).toISOString();
-    } else if (periodPreset === 'week') {
-      const { startOfWeek, endOfWeek } = getJatOperationalWeek();
-      startIso = startOfWeek.toISOString();
-      endIso = endOfWeek.toISOString();
-    } else if (periodPreset === 'month') {
-      startIso = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0).toISOString();
-      endIso = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).toISOString();
-    } else if (periodPreset === 'custom') {
-      startIso = new Date(`${startDate}T00:00:00`).toISOString();
-      endIso = new Date(`${endDate}T23:59:59.999`).toISOString();
-    }
+    const { startIso, endIso } = getLaPazDayBoundsIso(
+      resolvedRangeStrings.startStr,
+      resolvedRangeStrings.endStr
+    );
 
     try {
-      const [metRes, drvRes, compRes, logsRes, reassignRes] = await Promise.all([
+      const [metRes, monthlyRes, weeklyRes, drvRes, compRes, logsRes] = await Promise.all([
         getExecutiveMetrics(startIso, endIso),
+        getMonthlyBillingEvolution(activeYear),
+        getWeeklyBillingEvolution(weeklyChartRange.startStr, weeklyChartRange.endStr),
         getDriverPerformanceReport(startIso, endIso),
         getCompanyPerformanceReport(),
         getDailyMovementLogs(startIso, endIso),
-        getRideReassignments({ startDate: startIso, endDate: endIso }),
       ]);
 
       if (metRes.metrics) setMetrics(metRes.metrics);
+      if (monthlyRes.rows) setMonthlyEvolution(monthlyRes.rows);
+      if (weeklyRes.rows) setWeeklyEvolution(weeklyRes.rows);
       if (drvRes.report) setDriverReport(drvRes.report);
       if (compRes.report) setCompanyReport(compRes.report);
       if (logsRes.logs) setDailyLogs(logsRes.logs);
-      if (reassignRes.data) setReassignments(reassignRes.data);
 
       if (metRes.error) setErrorMsg(metRes.error.message);
     } catch (err: unknown) {
@@ -136,15 +176,87 @@ export default function ExecutiveReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, [periodPreset, startDate, endDate]);
+  }, [
+    resolvedRangeStrings.startStr,
+    resolvedRangeStrings.endStr,
+    weeklyChartRange.startStr,
+    weeklyChartRange.endStr,
+    activeYear,
+  ]);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
-  // Export Print PDF
-  const handlePrint = () => {
-    window.print();
+  // Independent Driver Ranking Loader (week | month | year in America/La_Paz)
+  const loadDriverRanking = useCallback(async () => {
+    setLoadingDriverRank(true);
+    const todayStr = getLaPazDateString(new Date());
+    let rankStrings: { startStr: string; endStr: string };
+    if (driverRankPeriod === 'week') {
+      const ref = new Date(`${todayStr}T12:00:00.000-04:00`);
+      const { startOfWeek, endOfWeek } = getJatOperationalWeek(ref);
+      rankStrings = {
+        startStr: formatDateToIsoString(startOfWeek),
+        endStr: formatDateToIsoString(endOfWeek),
+      };
+    } else {
+      rankStrings = getLaPazPeriodDateStrings(todayStr, driverRankPeriod);
+    }
+
+    const { startIso, endIso } = getLaPazDayBoundsIso(rankStrings.startStr, rankStrings.endStr);
+    try {
+      const { report } = await getDriverPerformanceReport(startIso, endIso);
+      if (report) setDriverRankRows(report);
+    } finally {
+      setLoadingDriverRank(false);
+    }
+  }, [driverRankPeriod]);
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadDriverRanking();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadDriverRanking]);
+
+  // Independent Historical Company Debt Ranking Loader (10 per page)
+  const loadCompanyRanking = useCallback(async () => {
+    setLoadingCompanyRank(true);
+    try {
+      const { result } = await getCompanyDebtRankingPage({
+        order: companyRankOrder,
+        page: companyRankPage,
+        pageSize: 10,
+      });
+      if (result) setCompanyRankResult(result);
+    } finally {
+      setLoadingCompanyRank(false);
+    }
+  }, [companyRankOrder, companyRankPage]);
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadCompanyRanking();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadCompanyRanking]);
+
+  // Independent Annual Statement action (does NOT print Dashboard)
+  const handleOpenAnnualStatement = () => {
+    setIsAnnualStatementModalOpen(true);
   };
 
   // Export CSV
@@ -273,43 +385,20 @@ export default function ExecutiveReportsPage() {
             </button>
           </div>
 
-          {/* Period Selector & Exports */}
+          {/* Exports & Independent Annual Statement */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={periodPreset}
-              onChange={(e) => setPeriodPreset(e.target.value as 'today' | 'yesterday' | 'week' | 'month' | 'custom')}
-              className="bg-[#0F172A] border border-[#334155] text-white text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-[#FDDE12]"
-            >
-              <option value="today">Jornada de Hoy</option>
-              <option value="yesterday">Jornada de Ayer</option>
-              <option value="week">Semana Actual</option>
-              <option value="month">Mes Actual</option>
-              <option value="custom">Rango Personalizado</option>
-            </select>
-
-            {periodPreset === 'custom' && (
-              <DateRangePicker
-                startDate={startDate}
-                endDate={endDate}
-                preset={periodPreset}
-                showPresets={false}
-                onRangeChange={(s, e) => {
-                  setStartDate(s);
-                  setEndDate(e);
-                  setPeriodPreset('custom');
-                }}
-              />
-            )}
-
             <button
-              onClick={handlePrint}
-              className="p-2 bg-slate-800 hover:bg-slate-700 text-[#FDDE12] border border-slate-700 rounded-xl"
-              title="Exportar Reporte PDF Institucional"
+              type="button"
+              onClick={handleOpenAnnualStatement}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-[#FDDE12] border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors"
+              title="Estado Financiero Anual Mensualizado (Etapa 2)"
             >
-              <Printer className="w-4.5 h-4.5" />
+              <Printer className="w-4 h-4" />
+              <span>Estado Financiero Anual</span>
             </button>
 
             <button
+              type="button"
               onClick={handleExportCSV}
               className="p-2 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-xl"
               title="Exportar a Excel (CSV)"
@@ -341,128 +430,366 @@ export default function ExecutiveReportsPage() {
             {/* TAB 1: DASHBOARD & KPIS EXECUTIVOS */}
             {activeTab === 'kpis' && (
               <div className="space-y-6">
-                {/* 4 MAIN FINANCIAL METRICS CARDS */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {/* Card 1: Valor Total de Carreras */}
-                  <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-slate-400 font-bold uppercase">VALOR TOTAL DE CARRERAS (T)</span>
-                    <div className="text-2xl font-extrabold text-white font-mono">
-                      Bs. {metrics.gross_facturacion.toFixed(2)}
-                    </div>
-                    <p className="text-[11px] text-slate-400">Base operativa para liquidación 80/20</p>
+                {/* FILA 1: SALDOS ACTUALES (HISTÓRICOS AL MOMENTO ACTUAL) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Saldos Actuales (Acumulado histórico vigente — independiente del filtro temporal)
+                    </span>
                   </div>
-
-                  {/* Card 2: Efectivo Generado */}
-                  <div className="bg-[#1E293B] border border-amber-500/30 rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-amber-400 font-bold uppercase">💵 FACTURACIÓN EFECTIVO (E)</span>
-                    <div className="text-2xl font-extrabold text-amber-400 font-mono">
-                      Bs. {metrics.cash_facturacion.toFixed(2)}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Por cobrar a empresas */}
+                    <div className="bg-[#1E293B] border border-indigo-500/40 rounded-2xl p-5 shadow-lg space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-indigo-400 font-bold uppercase">POR COBRAR A EMPRESAS</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 font-semibold">
+                          Saldo actual
+                        </span>
+                      </div>
+                      <div className="text-2xl font-extrabold text-indigo-300 font-mono">
+                        Bs. {metrics.company_accounts_receivable.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Saldo pendiente total en cuentas corrientes corporativas
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-400">Recibido en mano por motoqueros</p>
-                  </div>
 
-                  {/* Card 3: QR Central */}
-                  <div className="bg-[#1E293B] border border-sky-500/30 rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-sky-400 font-bold uppercase">📲 FACTURACIÓN PAGO QR</span>
-                    <div className="text-2xl font-extrabold text-sky-400 font-mono">
-                      Bs. {metrics.qr_facturacion.toFixed(2)}
+                    {/* Liquidaciones pendientes (solo Por pagar a motoqueros; sin compensar entre conductores) */}
+                    <div className="bg-[#1E293B] border border-emerald-500/40 rounded-2xl p-5 shadow-lg space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-emerald-400 font-bold uppercase">
+                          LIQUIDACIONES PENDIENTES — POR PAGAR A MOTOQUEROS
+                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-semibold">
+                          Sin compensación
+                        </span>
+                      </div>
+                      <div className="text-2xl font-extrabold text-emerald-400 font-mono">
+                        Bs. {metrics.pending_to_pay_drivers.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {metrics.drivers_to_pay_count} {metrics.drivers_to_pay_count === 1 ? 'motoquero con saldo a favor' : 'motoqueros con saldo a favor'} (carreras por liquidar + cierres pendientes de pago)
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-400">Cobrado directamente en Central MotoJAT</p>
-                  </div>
-
-                  {/* Card 4: Tickets Corporativos */}
-                  <div className="bg-[#1E293B] border border-purple-500/30 rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-purple-400 font-bold uppercase">🎫 VALES CORPORATIVOS</span>
-                    <div className="text-2xl font-extrabold text-purple-400 font-mono">
-                      Bs. {metrics.ticket_facturacion.toFixed(2)}
-                    </div>
-                    <p className="text-[11px] text-slate-400">Consumo a crédito corporativo</p>
-                  </div>
-                </div>
-
-                {/* SECONDARY ROW: PAYOUT, RECEIVABLES & NET OPERATING RESULT */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="bg-[#1E293B] border border-emerald-500/30 rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-emerald-400 font-bold uppercase">GANANCIA 80% MOTOQUEROS</span>
-                    <div className="text-xl font-extrabold text-emerald-400 font-mono">
-                      Bs. {metrics.driver_payout_80.toFixed(2)}
-                    </div>
-                    <p className="text-[11px] text-slate-400">Obligación total a liquidar a la flota</p>
-                  </div>
-
-                  <div className="bg-[#1E293B] border border-indigo-500/30 rounded-2xl p-5 shadow-lg space-y-1">
-                    <span className="text-[11px] text-indigo-400 font-bold uppercase">POR COBRAR A EMPRESAS</span>
-                    <div className="text-xl font-extrabold text-indigo-300 font-mono">
-                      Bs. {metrics.company_accounts_receivable.toFixed(2)}
-                    </div>
-                    <p className="text-[11px] text-slate-400">Saldo pendiente en cuentas corrientes</p>
-                  </div>
-
-                  <div className="bg-[#1E293B] border-2 border-[#FDDE12]/50 rounded-2xl p-5 shadow-xl space-y-1">
-                    <span className="text-[11px] text-[#FDDE12] font-extrabold uppercase">RESULTADO NETO OPERATIVO CENTRAL</span>
-                    <div className="text-xl font-extrabold text-white font-mono">
-                      Bs. {metrics.net_operating_result.toFixed(2)}
-                    </div>
-                    <p className="text-[11px] text-slate-400">Liquidez percibida Central MotoJAT</p>
                   </div>
                 </div>
 
-                {/* BREAKDOWN & TOP RANKINGS */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* Top Drivers Ranking */}
-                  <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-4">
-                    <div className="flex items-center justify-between border-b border-[#334155] pb-3">
-                      <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                        <Bike className="w-4 h-4 text-[#FDDE12]" />
-                        <span>Top Motoqueros por Facturación</span>
-                      </h3>
-                      <span className="text-[10px] text-slate-400 font-mono">{driverReport.length} conductores</span>
+                {/* FILA 2: RESULTADOS DEL PERÍODO (CON SELECTOR TEMPORAL EN EL ENCABEZADO) */}
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#1E293B]/60 border border-[#334155] rounded-2xl px-4 py-3">
+                    <div>
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-white">
+                        Resultados del Período
+                      </h2>
+                      <p className="text-[11px] text-slate-400">
+                        Del {resolvedRangeStrings.startStr} al {resolvedRangeStrings.endStr}
+                      </p>
                     </div>
 
-                    <div className="space-y-2.5">
-                      {driverReport.slice(0, 5).map((d) => (
-                        <div key={d.driver_id} className="p-3 bg-[#0F172A] border border-[#334155] rounded-xl flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-3">
-                            <span className="w-7 h-7 rounded-lg bg-slate-800 text-[#FDDE12] font-bold flex items-center justify-center font-mono">
-                              #{d.movil_number}
-                            </span>
-                            <div>
-                              <p className="font-bold text-white">{d.driver_name}</p>
-                              <span className="text-[10px] text-slate-400">{d.total_rides} carreras completadas</span>
-                            </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={periodPreset}
+                        onChange={(e) => setPeriodPreset(e.target.value as PeriodPreset)}
+                        aria-label="Selector temporal de resultados del período"
+                        className="bg-[#0F172A] border border-[#334155] text-white text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-[#FDDE12]"
+                      >
+                        <option value="today">Hoy</option>
+                        <option value="week">Semana actual</option>
+                        <option value="month">Mes actual</option>
+                        <option value="quarter">Trimestre actual</option>
+                        <option value="semester">Semestre actual</option>
+                        <option value="year">Año actual</option>
+                        <option value="custom">Rango personalizado</option>
+                      </select>
+
+                      {periodPreset === 'custom' && (
+                        <DateRangePicker
+                          startDate={startDate}
+                          endDate={endDate}
+                          preset={periodPreset}
+                          showPresets={false}
+                          onRangeChange={(s, e) => {
+                            setStartDate(s);
+                            setEndDate(e);
+                            setPeriodPreset('custom');
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-1">
+                      <span className="text-[11px] text-slate-400 font-bold uppercase">FACTURACIÓN TOTAL</span>
+                      <div className="text-2xl font-extrabold text-white font-mono">
+                        Bs. {metrics.gross_facturacion.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {metrics.total_completed_rides} carreras completadas (base 80/20)
+                      </p>
+                    </div>
+
+                    <div className="bg-[#1E293B] border border-[#FDDE12]/40 rounded-2xl p-5 shadow-lg space-y-1">
+                      <span className="text-[11px] text-[#FDDE12] font-bold uppercase">PARTICIPACIÓN MOTOJAT (20%)</span>
+                      <div className="text-2xl font-extrabold text-[#FDDE12] font-mono">
+                        Bs. {metrics.central_commission_20.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        20% bruto del período (no incluye gastos operativos)
+                      </p>
+                    </div>
+
+                    <div className="bg-[#1E293B] border border-emerald-500/30 rounded-2xl p-5 shadow-lg space-y-1">
+                      <span className="text-[11px] text-emerald-400 font-bold uppercase">LIQUIDACIONES PAGADAS</span>
+                      <div className="text-2xl font-extrabold text-emerald-400 font-mono">
+                        Bs. {metrics.paid_settlements_amount.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {metrics.paid_settlements_count} liquidaciones pagadas en el período
+                      </p>
+                    </div>
+
+                    <div className="bg-[#1E293B] border border-sky-500/30 rounded-2xl p-5 shadow-lg space-y-1">
+                      <span className="text-[11px] text-sky-400 font-bold uppercase">BONOS ENTREGADOS</span>
+                      <div className="text-2xl font-extrabold text-sky-400 font-mono">
+                        Bs. {metrics.bonuses_delivered_amount.toFixed(2)}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Bonos efectivos registrados al liquidar y pagar
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* INDICADOR SECUNDARIO: COBROS DE EMPRESAS DEL PERÍODO */}
+                  <div className="bg-[#0F172A] border border-teal-500/30 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-teal-400 flex-shrink-0" />
+                      <div>
+                        <span className="text-xs font-bold text-teal-300 uppercase">
+                          Cobros de Empresas del Período
+                        </span>
+                        <span className="text-[11px] text-slate-400 ml-2">
+                          (Abonos recibidos en el rango — distinto de Tickets emitidos)
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-base font-extrabold text-teal-300 font-mono">
+                      Bs. {metrics.period_corporate_payments.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* FILA 3: GRÁFICO CIRCULAR Y EVOLUCIÓN MENSUAL / SEMANAL */}
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                  <PaymentMethodDonutChart
+                    slices={buildPaymentPieSlices(metrics)}
+                    totalRides={metrics.total_completed_rides}
+                  />
+                  <BillingEvolutionChart
+                    monthlyRows={monthlyEvolution}
+                    weeklyRows={weeklyEvolution}
+                    year={activeYear}
+                    weeklyRangeLabel={`${weeklyChartRange.startStr} al ${weeklyChartRange.endStr}`}
+                    loading={loading}
+                  />
+                </div>
+
+                {/* RANKINGS (2 TABLAS INTERACTIVAS) */}
+                {(() => {
+                  const rankedDrivers = sortAndSliceDriverRanking(
+                    driverRankRows,
+                    driverRankMetric,
+                    driverRankOrder,
+                    10
+                  );
+
+                  const periodLabel =
+                    driverRankPeriod === 'week'
+                      ? 'Semanal'
+                      : driverRankPeriod === 'month'
+                        ? 'Mensual'
+                        : 'Anual';
+
+                  const driverTitle = `Top 10 Motoqueros — ${
+                    driverRankOrder === 'desc' ? 'Mayor' : 'Menor'
+                  } ${
+                    driverRankMetric === 'rides' ? 'Carreras Atendidas' : 'Facturación Generada'
+                  } (${periodLabel})`;
+
+                  const companyTitle = `Empresas — ${
+                    companyRankOrder === 'desc' ? 'Mayor' : 'Menor'
+                  } Saldo Pendiente`;
+
+                  const companyItems = companyRankResult?.items || [];
+                  const companyTotal = companyRankResult?.totalCount || 0;
+                  const currentCompanyPage = companyRankResult?.page || 1;
+                  const totalCompanyPages = companyRankResult?.totalPages || 1;
+
+                  return (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {/* Ranking Motoqueros (período independiente) */}
+                      <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-4">
+                        <div className="flex flex-col gap-2.5 border-b border-[#334155] pb-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                              <Bike className="w-4 h-4 text-[#FDDE12] flex-shrink-0" />
+                              <span>{driverTitle}</span>
+                            </h3>
+                            {loadingDriverRank && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FDDE12] flex-shrink-0" />
+                            )}
                           </div>
-                          <span className="font-mono font-bold text-emerald-400">Bs. {d.gross_fare.toFixed(2)}</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={driverRankPeriod}
+                              onChange={(e) => setDriverRankPeriod(e.target.value as 'week' | 'month' | 'year')}
+                              aria-label="Período de ranking de motoqueros"
+                              className="bg-[#0F172A] border border-[#334155] text-white text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#FDDE12]"
+                            >
+                              <option value="week">Semanal</option>
+                              <option value="month">Mensual</option>
+                              <option value="year">Anual</option>
+                            </select>
+                            <select
+                              value={driverRankMetric}
+                              onChange={(e) => setDriverRankMetric(e.target.value as 'rides' | 'billing')}
+                              aria-label="Métrica de ranking de motoqueros"
+                              className="bg-[#0F172A] border border-[#334155] text-white text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#FDDE12]"
+                            >
+                              <option value="billing">Facturación generada</option>
+                              <option value="rides">Carreras atendidas</option>
+                            </select>
+                            <select
+                              value={driverRankOrder}
+                              onChange={(e) => setDriverRankOrder(e.target.value as 'desc' | 'asc')}
+                              aria-label="Orden de ranking de motoqueros"
+                              className="bg-[#0F172A] border border-[#334155] text-white text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#FDDE12]"
+                            >
+                              <option value="desc">Mayor a menor</option>
+                              <option value="asc">Menor a mayor</option>
+                            </select>
+                          </div>
                         </div>
-                      ))}
-                    </div>
-                  </div>
+                        {rankedDrivers.length === 0 ? (
+                          <p className="text-xs text-slate-400 py-6 text-center">
+                            {loadingDriverRank
+                              ? 'Cargando ranking de motoqueros...'
+                              : `Sin actividad de motoqueros en el período ${periodLabel.toLowerCase()}.`}
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {rankedDrivers.map((d, idx) => (
+                              <div key={d.driver_id} className="p-2.5 bg-[#0F172A] border border-[#334155] rounded-xl flex items-center justify-between text-xs gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-6 h-6 rounded-md bg-slate-800 text-slate-300 font-bold flex items-center justify-center font-mono text-[11px] flex-shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-[#FDDE12] font-bold font-mono text-[11px] flex-shrink-0">
+                                    #{d.movil_number}
+                                  </span>
+                                  <span className="font-bold text-white truncate">{d.driver_name}</span>
+                                </div>
+                                <span className={`font-mono font-bold flex-shrink-0 ${driverRankMetric === 'rides' ? 'text-sky-400' : 'text-emerald-400'}`}>
+                                  {driverRankMetric === 'rides'
+                                    ? `${d.total_rides} carreras`
+                                    : `Bs. ${d.gross_fare.toFixed(2)}`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
 
-                  {/* Top Companies Ranking */}
-                  <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-4">
-                    <div className="flex items-center justify-between border-b border-[#334155] pb-3">
-                      <h3 className="font-bold text-sm text-white flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-indigo-400" />
-                        <span>Empresas Principales por Saldo</span>
-                      </h3>
-                      <span className="text-[10px] text-slate-400 font-mono">{companyReport.length} empresas</span>
-                    </div>
-
-                    <div className="space-y-2.5">
-                      {companyReport.slice(0, 5).map((c) => (
-                        <div key={c.company_id} className="p-3 bg-[#0F172A] border border-[#334155] rounded-xl flex items-center justify-between text-xs">
+                      {/* Ranking Empresas (saldo histórico actual, paginado 10 por página, excluye saldos cero) */}
+                      <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#334155] pb-3">
                           <div>
-                            <p className="font-bold text-white">{c.business_name}</p>
-                            <span className="text-[10px] text-slate-400">NIT: {c.nit || 'Sin NIT'}</span>
+                            <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                              <Building2 className="w-4 h-4 text-indigo-400" />
+                              <span>{companyTitle}</span>
+                              {loadingCompanyRank && (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                              )}
+                            </h3>
+                            <span className="text-[10px] text-slate-400">
+                              Saldo histórico actual • Excluye saldos Bs. 0.00
+                            </span>
                           </div>
-                          <div className="text-right font-mono">
-                            <p className="font-bold text-indigo-300">Bs. {c.pending_balance.toFixed(2)}</p>
-                            <span className="text-[10px] text-slate-500">{c.cobranza_status}</span>
-                          </div>
+                          <select
+                            value={companyRankOrder}
+                            onChange={(e) => {
+                              setCompanyRankOrder(e.target.value as 'desc' | 'asc');
+                              setCompanyRankPage(1);
+                            }}
+                            aria-label="Orden de ranking de empresas"
+                            className="bg-[#0F172A] border border-[#334155] text-white text-[11px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#FDDE12]"
+                          >
+                            <option value="desc">Mayor a menor</option>
+                            <option value="asc">Menor a mayor</option>
+                          </select>
                         </div>
-                      ))}
+
+                        {companyItems.length === 0 ? (
+                          <p className="text-xs text-slate-400 py-6 text-center">
+                            {loadingCompanyRank
+                              ? 'Cargando saldos de empresas...'
+                              : 'Sin empresas con saldo pendiente mayor a cero.'}
+                          </p>
+                        ) : (
+                          <>
+                            <div className="space-y-2">
+                              {companyItems.map((c, idx) => (
+                                <div key={c.company_id} className="p-2.5 bg-[#0F172A] border border-[#334155] rounded-xl flex items-center justify-between text-xs gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="w-6 h-6 rounded-md bg-slate-800 text-slate-300 font-bold flex items-center justify-center font-mono text-[11px] flex-shrink-0">
+                                      {(companyRankResult?.startIndex || 1) + idx}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-white truncate">{c.business_name}</p>
+                                      <span className="text-[10px] text-slate-400">NIT: {c.nit || 'Sin NIT'}</span>
+                                    </div>
+                                  </div>
+                                  <span className={`font-mono font-bold flex-shrink-0 ${companyRankOrder === 'desc' ? 'text-rose-300' : 'text-indigo-300'}`}>
+                                    Bs. {c.pending_balance.toFixed(2)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            {companyTotal > 10 && (
+                              <div className="pt-2 border-t border-[#334155] flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                <span>
+                                  Mostrando {companyRankResult?.startIndex}–{companyRankResult?.endIndex} de {companyTotal} empresas
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={currentCompanyPage <= 1 || loadingCompanyRank}
+                                    onClick={() => setCompanyRankPage((p) => Math.max(1, p - 1))}
+                                    className="px-2 py-1 rounded bg-[#0F172A] border border-[#334155] text-slate-200 hover:border-[#FDDE12] disabled:opacity-40 disabled:cursor-not-allowed"
+                                  >
+                                    Anterior
+                                  </button>
+                                  <span className="font-mono px-1.5 text-slate-300">
+                                    {currentCompanyPage}/{totalCompanyPages}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={currentCompanyPage >= totalCompanyPages || loadingCompanyRank}
+                                    onClick={() => setCompanyRankPage((p) => Math.min(totalCompanyPages, p + 1))}
+                                    className="px-2 py-1 rounded bg-[#0F172A] border border-[#334155] text-slate-200 hover:border-[#FDDE12] disabled:opacity-40 disabled:cursor-not-allowed"
+                                  >
+                                    Siguiente
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -485,7 +812,7 @@ export default function ExecutiveReportsPage() {
                           <th className="py-3 px-4 text-right">Facturación Bruta</th>
                           <th className="py-3 px-4 text-right">Efectivo</th>
                           <th className="py-3 px-4 text-right">Pago QR</th>
-                          <th className="py-3 px-4 text-right">Vales Tickets</th>
+                          <th className="py-3 px-4 text-right">Tickets</th>
                           <th className="py-3 px-4 text-right">Motoqueros 80%</th>
                           <th className="py-3 px-4 text-right">Central 20%</th>
                         </tr>
@@ -511,54 +838,7 @@ export default function ExecutiveReportsPage() {
             )}
 
             {/* TAB 3: REPORTE POR MOTOQUERO */}
-            {activeTab === 'drivers' && (
-              <div className="bg-[#1E293B] rounded-2xl border border-[#334155] overflow-hidden shadow-xl">
-                <div className="p-4 bg-[#0F172A] border-b border-[#334155] font-bold text-xs text-white">
-                  Reporte de Performance de Flota ({driverReport.length} conductores)
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#334155] bg-[#0F172A]/50 text-slate-400 font-semibold uppercase">
-                        <th className="py-3.5 px-4">Móvil & Conductor</th>
-                        <th className="py-3.5 px-4">Carreras</th>
-                        <th className="py-3.5 px-4 text-right">Facturación Bruta</th>
-                        <th className="py-3.5 px-4 text-right">Efectivo Cobrado</th>
-                        <th className="py-3.5 px-4 text-right">QR / Tickets</th>
-                        <th className="py-3.5 px-4 text-right">80% Payout</th>
-                        <th className="py-3.5 px-4 text-right">Estado Rendición</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#334155] text-slate-300">
-                      {driverReport.map((d) => (
-                        <tr key={d.driver_id} className="hover:bg-[#334155]/30">
-                          <td className="py-3.5 px-4 font-bold text-white">
-                            Móvil #{d.movil_number} ({d.driver_name})
-                          </td>
-                          <td className="py-3.5 px-4 font-bold text-slate-200">{d.total_rides}</td>
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-white">Bs. {d.gross_fare.toFixed(2)}</td>
-                          <td className="py-3.5 px-4 text-right font-mono text-amber-400">Bs. {d.cash_handled.toFixed(2)}</td>
-                          <td className="py-3.5 px-4 text-right font-mono text-slate-300">Bs. {(d.qr_fare + d.ticket_fare).toFixed(2)}</td>
-                          <td className="py-3.5 px-4 text-right font-mono text-emerald-400 font-bold">Bs. {d.driver_80_share.toFixed(2)}</td>
-                          <td className="py-3.5 px-4 text-right">
-                            {d.result_type === 'motojat_paga' && (
-                              <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded text-[10px] font-bold">MOTOJAT PAGA</span>
-                            )}
-                            {d.result_type === 'motoquero_rinde' && (
-                              <span className="px-2 py-0.5 bg-rose-500/10 text-rose-400 border border-rose-500/30 rounded text-[10px] font-bold">MOTOQUERO RINDE</span>
-                            )}
-                            {d.result_type === 'conciliado' && (
-                              <span className="px-2 py-0.5 bg-sky-500/10 text-sky-400 border border-sky-500/30 rounded text-[10px] font-bold">CONCILIADO</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
+            {activeTab === 'drivers' && <DriverReportPanel />}
 
             {/* TAB 4: REPORTE POR EMPRESA */}
             {activeTab === 'companies' && (
@@ -574,7 +854,7 @@ export default function ExecutiveReportsPage() {
                       <tr className="border-b border-[#334155] bg-[#0F172A]/50 text-slate-400 font-semibold uppercase">
                         <th className="py-3.5 px-4">Empresa Corporativa</th>
                         <th className="py-3.5 px-4">NIT</th>
-                        <th className="py-3.5 px-4 text-right">Total Cargos (Vales)</th>
+                        <th className="py-3.5 px-4 text-right">Total Cargos (Tickets)</th>
                         <th className="py-3.5 px-4 text-right">Total Pagos</th>
                         <th className="py-3.5 px-4 text-right">Saldo Pendiente</th>
                         <th className="py-3.5 px-4 text-right">Estado Cobranza</th>
@@ -630,263 +910,10 @@ export default function ExecutiveReportsPage() {
             )}
 
             {/* TAB 5: TRAZABILIDAD DE REASIGNACIONES OPERATIVAS */}
-            {activeTab === 'reassignments' && (
-              <div className="space-y-6">
-                <div className="p-6 bg-[#1E293B] border border-[#334155] rounded-2xl shadow-lg space-y-4">
-                  <div className="flex items-center gap-3">
-                    <div className="p-3 bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-xl">
-                      <RefreshCw className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-bold text-white font-heading">
-                        Trazabilidad de Reasignaciones Operativas
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        Auditoría y control de carreras transferidas de un motoquero a otro por motivos de fuerza mayor u operativos
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Summary Metric Cards */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs pt-2">
-                    <div className="p-4 bg-[#0F172A] border border-[#334155] rounded-xl space-y-1">
-                      <span className="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Total Reasignaciones</span>
-                      <p className="text-2xl font-bold text-white font-mono">{reassignments.length}</p>
-                      <p className="text-[10px] text-slate-500">Carreras reasignadas en el período</p>
-                    </div>
-
-                    <div className="p-4 bg-[#0F172A] border border-[#334155] rounded-xl space-y-1">
-                      <span className="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Motivo Frecuente</span>
-                      <p className="text-sm font-bold text-amber-400 truncate">
-                        {(() => {
-                          if (reassignments.length === 0) return 'N/A';
-                          const counts: Record<string, number> = {};
-                          reassignments.forEach((r) => {
-                            counts[r.reason_category] = (counts[r.reason_category] || 0) + 1;
-                          });
-                          let top = '';
-                          let max = 0;
-                          Object.entries(counts).forEach(([cat, cnt]) => {
-                            if (cnt > max) {
-                              max = cnt;
-                              top = cat;
-                            }
-                          });
-                          const categoryLabels: Record<string, string> = {
-                            PINCHADURA: 'Pinchadura',
-                            ACCIDENTE: 'Accidente',
-                            FALLA_MECANICA: 'Falla Mecánica',
-                            INDISPONIBILIDAD_MOTOQUERO: 'Indisposición',
-                            PROBLEMA_MOVIL: 'Problema Móvil',
-                            OTRO: 'Otro',
-                          };
-                          return `${categoryLabels[top] || top} (${max})`;
-                        })()}
-                      </p>
-                      <p className="text-[10px] text-slate-500">Causa principal registrada</p>
-                    </div>
-
-                    <div className="p-4 bg-[#0F172A] border border-[#334155] rounded-xl space-y-1">
-                      <span className="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Motoquero Reemplazado (Top)</span>
-                      <p className="text-sm font-bold text-rose-400 truncate">
-                        {(() => {
-                          if (reassignments.length === 0) return 'N/A';
-                          const counts: Record<string, { movil: number; count: number }> = {};
-                          reassignments.forEach((r) => {
-                            const k = r.previous_driver_id || 'unknown';
-                            if (!counts[k]) counts[k] = { movil: r.previous_movil_number, count: 0 };
-                            counts[k].count += 1;
-                          });
-                          let topMovil = 0;
-                          let max = 0;
-                          Object.values(counts).forEach((val) => {
-                            if (val.count > max) {
-                              max = val.count;
-                              topMovil = val.movil;
-                            }
-                          });
-                          return topMovil ? `Móvil #${topMovil} (${max})` : 'N/A';
-                        })()}
-                      </p>
-                      <p className="text-[10px] text-slate-500">Mayor cantidad de cesiones</p>
-                    </div>
-
-                    <div className="p-4 bg-[#0F172A] border border-[#334155] rounded-xl space-y-1">
-                      <span className="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Motoquero Receptor (Top)</span>
-                      <p className="text-sm font-bold text-emerald-400 truncate">
-                        {(() => {
-                          if (reassignments.length === 0) return 'N/A';
-                          const counts: Record<string, { movil: number; count: number }> = {};
-                          reassignments.forEach((r) => {
-                            const k = r.new_driver_id || 'unknown';
-                            if (!counts[k]) counts[k] = { movil: r.new_movil_number, count: 0 };
-                            counts[k].count += 1;
-                          });
-                          let topMovil = 0;
-                          let max = 0;
-                          Object.values(counts).forEach((val) => {
-                            if (val.count > max) {
-                              max = val.count;
-                              topMovil = val.movil;
-                            }
-                          });
-                          return topMovil ? `Móvil #${topMovil} (${max})` : 'N/A';
-                        })()}
-                      </p>
-                      <p className="text-[10px] text-slate-500">Mayor soporte otorgado</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Detailed Traceability Table */}
-                <div className="bg-[#1E293B] border border-[#334155] rounded-2xl shadow-lg overflow-hidden">
-                  <div className="p-4 bg-[#0F172A] border-b border-[#334155] flex items-center justify-between">
-                    <h4 className="font-bold text-white text-xs uppercase tracking-wider">
-                      Historial Detallado de Reasignaciones ({reassignments.length})
-                    </h4>
-                  </div>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs text-slate-300">
-                      <thead className="bg-[#0F172A]/80 border-b border-[#334155] text-[11px] font-bold text-slate-400 uppercase">
-                        <tr>
-                          <th className="p-3">Fecha y Hora</th>
-                          <th className="p-3">Código Carrera</th>
-                          <th className="p-3">Solicitante</th>
-                          <th className="p-3">Motoquero Reemplazado</th>
-                          <th className="p-3">Motoquero Receptor</th>
-                          <th className="p-3">Motivo Operativo</th>
-                          <th className="p-3">Detalle</th>
-                          <th className="p-3">Operador</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#334155]">
-                        {reassignments.length === 0 ? (
-                          <tr>
-                            <td colSpan={8} className="p-8 text-center text-slate-500">
-                              No hay registros de reasignaciones para el período seleccionado.
-                            </td>
-                          </tr>
-                        ) : (
-                          reassignments.map((r) => (
-                            <tr key={r.id} className="hover:bg-slate-800/50 transition-colors">
-                              <td className="p-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                                {new Date(r.created_at).toLocaleString('es-BO', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  year: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </td>
-                              <td className="p-3 font-mono font-bold text-sky-400 whitespace-nowrap">
-                                {r.ride?.ride_code || 'N/A'}
-                              </td>
-                              <td className="p-3">
-                                <div className="font-medium text-white">{r.ride?.requester_person || 'N/A'}</div>
-                                <div className="text-[10px] text-indigo-300">{r.ride?.requester_company || 'Particular'}</div>
-                              </td>
-                              <td className="p-3">
-                                <span className="font-bold text-amber-400">Móvil #{r.previous_movil_number}</span>
-                                {r.previous_driver?.profile?.full_name && (
-                                  <span className="text-[10px] text-slate-400 block">{r.previous_driver.profile.full_name}</span>
-                                )}
-                              </td>
-                              <td className="p-3">
-                                <span className="font-bold text-emerald-400">Móvil #{r.new_movil_number}</span>
-                                {r.new_driver?.profile?.full_name && (
-                                  <span className="text-[10px] text-slate-400 block">{r.new_driver.profile.full_name}</span>
-                                )}
-                              </td>
-                              <td className="p-3 whitespace-nowrap">
-                                {r.reason_category === 'PINCHADURA' && (
-                                  <span className="px-2 py-0.5 bg-amber-500/10 text-amber-400 border border-amber-500/30 rounded text-[10px] font-bold">
-                                    🔧 PINCHADURA
-                                  </span>
-                                )}
-                                {r.reason_category === 'ACCIDENTE' && (
-                                  <span className="px-2 py-0.5 bg-rose-500/10 text-rose-400 border border-rose-500/30 rounded text-[10px] font-bold">
-                                    🚨 ACCIDENTE
-                                  </span>
-                                )}
-                                {r.reason_category === 'FALLA_MECANICA' && (
-                                  <span className="px-2 py-0.5 bg-purple-500/10 text-purple-400 border border-purple-500/30 rounded text-[10px] font-bold">
-                                    ⚙️ FALLA MECÁNICA
-                                  </span>
-                                )}
-                                {r.reason_category === 'INDISPONIBILIDAD_MOTOQUERO' && (
-                                  <span className="px-2 py-0.5 bg-sky-500/10 text-sky-400 border border-sky-500/30 rounded text-[10px] font-bold">
-                                    👤 INDISPOSICIÓN
-                                  </span>
-                                )}
-                                {r.reason_category === 'PROBLEMA_MOVIL' && (
-                                  <span className="px-2 py-0.5 bg-indigo-500/10 text-indigo-400 border border-indigo-500/30 rounded text-[10px] font-bold">
-                                    📱 PROBLEMA MÓVIL
-                                  </span>
-                                )}
-                                {r.reason_category === 'OTRO' && (
-                                  <span className="px-2 py-0.5 bg-slate-500/10 text-slate-300 border border-slate-500/30 rounded text-[10px] font-bold">
-                                    📋 OTRO
-                                  </span>
-                                )}
-                              </td>
-                              <td className="p-3 max-w-[200px] truncate text-slate-300">
-                                {r.reason_detail || '-'}
-                              </td>
-                              <td className="p-3 text-slate-300 whitespace-nowrap">
-                                {r.reassigned_by_profile?.full_name || 'Sistema'}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            )}
+            {activeTab === 'reassignments' && <ReassignmentsReportPanel />}
 
             {/* TAB 6: CIERRE GLOBAL DE PERÍODO */}
-            {activeTab === 'close' && (
-              <div className="p-8 bg-[#1E293B] border-2 border-purple-500/40 rounded-2xl shadow-2xl space-y-6">
-                <div className="flex items-center gap-3">
-                  <div className="p-3 bg-purple-500/10 border border-purple-500/30 text-purple-400 rounded-xl">
-                    <Lock className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-bold text-white font-heading">
-                      Consola de Cierre Global Administrativo
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Verificación y congelamiento oficial de corte financiero para el período seleccionado
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-[#0F172A] p-5 rounded-xl border border-[#334155]">
-                  <div className="space-y-2">
-                    <p className="text-slate-400">Período Seleccionado: <strong className="text-white font-mono">{new Date(metrics.period_start).toLocaleDateString()} al {new Date(metrics.period_end).toLocaleDateString()}</strong></p>
-                    <p className="text-slate-400">Total Facturado Bruto: <strong className="text-white font-mono">Bs. {metrics.gross_facturacion.toFixed(2)}</strong></p>
-                    <p className="text-slate-400">Efectivo Rendición Flota: <strong className="text-amber-400 font-mono">Bs. {metrics.cash_facturacion.toFixed(2)}</strong></p>
-                  </div>
-                  <div className="space-y-2">
-                    <p className="text-slate-400">Comisión Central 20%: <strong className="text-purple-400 font-mono">Bs. {metrics.central_commission_20.toFixed(2)}</strong></p>
-                    <p className="text-slate-400">Abonos Corporativos Recibidos: <strong className="text-emerald-400 font-mono">Bs. {metrics.total_corporate_payments.toFixed(2)}</strong></p>
-                    <p className="text-slate-400">Resultado Neto Central: <strong className="text-[#FDDE12] font-mono">Bs. {metrics.net_operating_result.toFixed(2)}</strong></p>
-                  </div>
-                </div>
-
-                <div className="pt-4 border-t border-[#334155] flex justify-end">
-                  <button
-                    onClick={() => setIsClosingModalOpen(true)}
-                    className="px-6 py-3 bg-purple-500 hover:bg-purple-400 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 transition-all shadow-lg active:scale-95"
-                  >
-                    <ShieldCheck className="w-5 h-5" />
-                    <span>Ejecutar Cierre Global del Período</span>
-                  </button>
-                </div>
-              </div>
-            )}
+            {activeTab === 'close' && <GlobalClosingPanel />}
           </div>
         )}
       </main>
@@ -931,6 +958,58 @@ export default function ExecutiveReportsPage() {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* INDEPENDENT ANNUAL FINANCIAL STATEMENT MODAL (ETAPA 2 PENDING) */}
+      {isAnnualStatementModalOpen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl w-full max-w-lg p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#334155] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#FDDE12]/10 border border-[#FDDE12]/30 text-[#FDDE12] rounded-xl">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white font-heading">
+                    Estado Financiero Anual Mensualizado MotoJAT
+                  </h3>
+                  <span className="text-[11px] text-amber-300 font-semibold">
+                    Pendiente de implementación — Etapa 2 / Etapa 3
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAnnualStatementModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+              <p>
+                La impresión directa del Dashboard ha sido deshabilitada para evitar reportes incompletos. El documento oficial independiente incluirá:
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-slate-300">
+                <li>Resumen ejecutivo anual ({activeYear}).</li>
+                <li>Tabla mensualizada de enero a diciembre y totales anuales.</li>
+                <li>Saldos al cierre de cada mes (por cobrar y liquidación flota).</li>
+                <li>Anexo de movimientos y exportación a PDF / Excel.</li>
+              </ul>
+            </div>
+
+            <div className="pt-3 border-t border-[#334155] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsAnnualStatementModalOpen(false)}
+                className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         </div>
       )}

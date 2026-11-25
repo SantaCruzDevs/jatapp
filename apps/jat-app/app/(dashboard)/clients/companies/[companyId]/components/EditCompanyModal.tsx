@@ -43,7 +43,10 @@ export function EditCompanyModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen && company) {
+    if (!isOpen || !company) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
       setBusinessName(company.business_name || '');
       setTradeName(company.trade_name || '');
       setNit(company.nit || '');
@@ -54,7 +57,10 @@ export function EditCompanyModal({
       setStatus(company.status || 'active');
       setUsesTicketContract(Boolean(company.uses_ticket_contract));
       setErrorMsg(null);
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, [company, isOpen]);
 
   if (!isOpen) return null;

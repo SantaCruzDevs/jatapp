@@ -3,10 +3,12 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { resolveAvatarUrl } from '@/lib/services/storage';
 import { usePathname, useRouter } from 'next/navigation';
 import { 
   LayoutDashboard, 
   Users,
+  User,
   FileText,
   Key,
   Headset, 
@@ -16,37 +18,46 @@ import {
   BarChart3,
   Settings,
   HardDrive,
+  Building2,
+  PlusCircle,
   X
 } from 'lucide-react';
 import { logoutUser } from '@/lib/services/auth';
-import { getCompanyPortalEnabled } from '@/lib/services/system-settings';
 import { useMobileSidebar } from '@/components/layout/MobileSidebarContext';
+
+function getInitials(name?: string | null): string {
+  if (!name || typeof name !== 'string') return '';
+  const clean = name.trim();
+  if (!clean) return '';
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
 
 interface SidebarProps {
   role?: string;
   userName?: string;
   avatarUrl?: string;
+  companyReportsEnabled?: boolean;
+  allowAdminBackup?: boolean;
 }
 
 export default function Sidebar({
   role = 'ADMIN',
   userName = 'Usuario JAT',
-  avatarUrl = 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&q=80&w=200',
+  avatarUrl,
+  companyReportsEnabled = false,
+  allowAdminBackup = false,
 }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const [portalEnabled, setPortalEnabled] = useState<boolean>(false);
   const { isOpen, closeSidebar } = useMobileSidebar();
 
-  useEffect(() => {
-    async function checkPortal() {
-      if (role === 'CLIENT_USER') {
-        const enabled = await getCompanyPortalEnabled();
-        setPortalEnabled(enabled);
-      }
-    }
-    checkPortal();
-  }, [role]);
+  // Original: const cleanAvatarUrl = typeof avatarUrl === 'string' ? avatarUrl.trim() : ''; (pasaba URLs absolutas de Producción directo a next/image sin resolver al entorno activo)
+  const cleanAvatarUrl = resolveAvatarUrl(avatarUrl);
+  const initials = getInitials(userName);
 
   // Auto-close mobile drawer when pathname changes
   useEffect(() => {
@@ -130,7 +141,7 @@ export default function Sidebar({
       label: 'Motoqueros & Liquidaciones',
       href: '/drivers',
       icon: Bike,
-      roles: ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'],
+      roles: ['SUPERADMIN', 'ADMIN', 'SUPERVISOR'],
     },
     {
       label: 'Reportes & Cierre Global',
@@ -154,7 +165,7 @@ export default function Sidebar({
       label: 'Backups & Exportaciones',
       href: '/admin/backups',
       icon: HardDrive,
-      roles: ['SUPERADMIN', 'ADMIN'],
+      roles: role === 'SUPERADMIN' || (role === 'ADMIN' && allowAdminBackup) ? [role] : ['SUPERADMIN'],
     },
     {
       label: 'Configuraciones',
@@ -162,30 +173,48 @@ export default function Sidebar({
       icon: Settings,
       roles: ['SUPERADMIN'],
     },
-    // Corporate Portal items (visible ONLY for CLIENT_USER when COMPANY_PORTAL_ENABLED is true)
+    // Corporate Portal items (visible for CLIENT_USER)
     {
-      label: 'Mi Cuenta Corriente',
+      label: 'Mi Cuenta',
       href: '/company/account',
-      icon: Wallet,
-      roles: portalEnabled ? ['CLIENT_USER'] : [],
+      icon: Building2,
+      roles: ['CLIENT_USER'],
+      exact: true,
     },
     {
-      label: 'Tickets Corporativos',
-      href: '/company/tickets',
-      icon: FileText,
-      roles: portalEnabled ? ['CLIENT_USER'] : [],
+      label: 'Solicitar Carrera',
+      href: '/company/rides/new',
+      icon: PlusCircle,
+      roles: ['CLIENT_USER'],
+      exact: true,
     },
     {
       label: 'Historial de Carreras',
       href: '/company/rides',
       icon: Bike,
-      roles: portalEnabled ? ['CLIENT_USER'] : [],
+      roles: ['CLIENT_USER'],
+      exact: true,
+    },
+    {
+      label: 'Tickets Corporativos',
+      href: '/company/tickets',
+      icon: FileText,
+      roles: ['CLIENT_USER'],
+      exact: true,
+    },
+    {
+      label: 'Usuarios & Solicitantes',
+      href: '/company/users',
+      icon: Users,
+      roles: ['CLIENT_USER'],
+      exact: true,
     },
     {
       label: 'Reportes de Consumo',
       href: '/company/reports',
       icon: BarChart3,
-      roles: portalEnabled ? ['CLIENT_USER'] : [],
+      roles: companyReportsEnabled ? ['CLIENT_USER'] : [],
+      exact: true,
     },
   ];
 
@@ -232,13 +261,21 @@ export default function Sidebar({
 
         {/* User Badge */}
         <div className="p-3 bg-[#1E293B]/60 border border-[#334155]/50 rounded-2xl flex items-center gap-3">
-          <div className="relative w-9 h-9 rounded-xl overflow-hidden border border-[#334155] flex-shrink-0">
-            <Image
-              src={avatarUrl}
-              alt={userName}
-              fill
-              className="object-cover"
-            />
+          <div className="relative w-9 h-9 rounded-xl overflow-hidden border border-[#334155] flex-shrink-0 bg-slate-800 flex items-center justify-center">
+            {cleanAvatarUrl ? (
+              <Image
+                src={cleanAvatarUrl}
+                alt={userName}
+                fill
+                className="object-cover"
+              />
+            ) : initials ? (
+              <span className="font-bold text-xs text-[#FDDE12] uppercase select-none">
+                {initials}
+              </span>
+            ) : (
+              <User className="w-4 h-4 text-slate-400" />
+            )}
           </div>
           <div className="overflow-hidden">
             <h4 className="text-xs font-bold text-white truncate">{userName}</h4>

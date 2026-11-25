@@ -9,8 +9,10 @@ export interface StartBackupResult {
 }
 
 /**
- * Atomically starts a backup job using PostgreSQL pg_advisory_lock (ID: 74618277).
- * Prevents concurrent backups across Vercel instances and handles stale jobs if lock was released.
+ * Inicia de forma atómica un trabajo de respaldo mediante la RPC start_backup_job.
+ * Garantiza exclusión mutua estricta a nivel relacional mediante el índice único parcial.
+ * Si ya existe un trabajo activo, la RPC retorna reason: 'LOCKED'.
+ * Se han eliminado todos los fallbacks de escritura directa para evitar condiciones de carrera.
  */
 export async function startBackupJobAtomic(
   supabaseAdmin: SupabaseClient,
@@ -23,7 +25,7 @@ export async function startBackupJobAtomic(
 ): Promise<StartBackupResult> {
   const { backupCode, backupType, userId = null, isPermanent = false } = params;
 
-  // Try RPC start_backup_job
+  // Invocar RPC autorizada start_backup_job
   const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc('start_backup_job', {
     p_backup_code: backupCode,
     p_backup_type: backupType,
@@ -31,7 +33,16 @@ export async function startBackupJobAtomic(
     p_is_permanent: isPermanent,
   });
 
-  if (!rpcErr && rpcData) {
+  if (rpcErr) {
+    console.error('Error al invocar RPC start_backup_job:', rpcErr);
+    return {
+      success: false,
+      reason: 'RPC_ERROR',
+      message: rpcErr.message || 'Error del servidor al iniciar el trabajo de respaldo.',
+    };
+  }
+
+  if (rpcData && typeof rpcData === 'object') {
     if (!rpcData.success) {
       return {
         success: false,
@@ -42,60 +53,21 @@ export async function startBackupJobAtomic(
     return {
       success: true,
       jobId: rpcData.job_id,
-      staleJobsCleaned: rpcData.stale_jobs_cleaned || 0,
-    };
-  }
-
-  // Fallback if RPC migration is pending or not present:
-  console.warn('RPC start_backup_job unavailable, using fallback concurrency check:', rpcErr?.message);
-
-  // Check running jobs
-  const { data: runningJobs } = await supabaseAdmin
-    .from('system_backups')
-    .select('id, created_at')
-    .in('status', ['running', 'pending']);
-
-  if (runningJobs && runningJobs.length > 0) {
-    return {
-      success: false,
-      reason: 'LOCKED',
-      message: 'Un backup o exportación ya se encuentra en ejecución por otro proceso.',
-    };
-  }
-
-  // Insert job manually
-  const { data: jobRecord, error: insertErr } = await supabaseAdmin
-    .from('system_backups')
-    .insert([
-      {
-        backup_code: backupCode,
-        backup_type: backupType,
-        status: 'running',
-        sha256_checksum: null,
-        is_permanent: isPermanent,
-        created_by: userId,
-      },
-    ])
-    .select('id')
-    .single();
-
-  if (insertErr || !jobRecord) {
-    return {
-      success: false,
-      reason: 'INSERT_FAILED',
-      message: `Error al registrar job de backup: ${insertErr?.message}`,
+      staleJobsCleaned: 0,
     };
   }
 
   return {
-    success: true,
-    jobId: jobRecord.id,
-    staleJobsCleaned: 0,
+    success: false,
+    reason: 'INVALID_RESPONSE',
+    message: 'Respuesta inválida de la base de datos al iniciar el trabajo.',
   };
 }
 
 /**
- * Atomically completes or fails a backup job and releases the PostgreSQL advisory lock.
+ * Completa o marca como fallido de forma atómica un trabajo de respaldo mediante la RPC finish_backup_job.
+ * Requiere que el trabajo se encuentre en estado 'running'.
+ * Si la RPC falla, propaga el error (fail-fast) sin realizar escrituras directas alternativas.
  */
 export async function finishBackupJobAtomic(
   supabaseAdmin: SupabaseClient,
@@ -110,7 +82,7 @@ export async function finishBackupJobAtomic(
 ): Promise<void> {
   const { jobId, status, sha256Checksum = null, fileSizeBytes = null, storagePath = null, manifestJson = null } = params;
 
-  // Try RPC finish_backup_job
+  // Invocar RPC autorizada finish_backup_job
   const { error: rpcErr } = await supabaseAdmin.rpc('finish_backup_job', {
     p_job_id: jobId,
     p_status: status,
@@ -121,33 +93,8 @@ export async function finishBackupJobAtomic(
   });
 
   if (rpcErr) {
-    console.warn('RPC finish_backup_job fallback update:', rpcErr.message);
-    if (status === 'completed') {
-      await supabaseAdmin
-        .from('system_backups')
-        .update({
-          status: 'completed',
-          sha256_checksum: sha256Checksum,
-          file_size_bytes: fileSizeBytes,
-          storage_path: storagePath,
-          manifest_json: manifestJson,
-        })
-        .eq('id', jobId);
-    } else {
-      await supabaseAdmin
-        .from('system_backups')
-        .update({
-          status: 'failed',
-          manifest_json: manifestJson || { error: 'Error en procesamiento.' },
-        })
-        .eq('id', jobId);
-    }
-
-    // Try unlock RPC fallback
-    try {
-      await supabaseAdmin.rpc('release_backup_lock');
-    } catch {
-      // Ignore fallback unlock error
-    }
+    console.error('Error al invocar RPC finish_backup_job:', rpcErr);
+    throw new Error(`Fallo al finalizar trabajo de respaldo en la base de datos: ${rpcErr.message}`);
   }
 }
+

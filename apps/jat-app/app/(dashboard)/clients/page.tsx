@@ -10,6 +10,12 @@ import {
 } from '@/lib/services/customers';
 import { getCompanies, createCompanyWithFirstContact } from '@/lib/services/companies';
 import { Company } from '@/types/database.types';
+import {
+  ClientSectionPermissions,
+  EMPTY_CLIENT_PERMISSIONS,
+  fetchCurrentUserClientPermissions,
+  formatClientPermissionError,
+} from '@/lib/permissions/clients';
 import CompaniesTable from './components/CompaniesTable';
 import ParticularsTable from './components/ParticularsTable';
 import { 
@@ -34,6 +40,7 @@ export default function ClientsPage() {
   const [mainTab, setMainTab] = useState<MainTab>('empresas');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [clientPerms, setClientPerms] = useState<ClientSectionPermissions>(EMPTY_CLIENT_PERMISSIONS);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -84,7 +91,16 @@ export default function ClientsPage() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadData();
+    });
+    fetchCurrentUserClientPermissions().then((perms) => {
+      if (active) setClientPerms(perms);
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   // Efficient in-memory counts & primary contact lookup without N+1 queries
@@ -260,8 +276,7 @@ export default function ClientsPage() {
       setIsModalOpen(false);
       loadData(search);
     } catch (err: unknown) {
-      const error = err as Error;
-      setErrorMsg(error.message || 'Error al guardar el registro');
+      setErrorMsg(formatClientPermissionError(err, 'Error al guardar el registro'));
     } finally {
       setIsSaving(false);
     }
@@ -347,21 +362,25 @@ export default function ClientsPage() {
             </form>
 
             {mainTab === 'empresas' ? (
-              <button
-                onClick={() => handleOpenCreateModal('company')}
-                className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 flex-shrink-0"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>+ Nueva Empresa</span>
-              </button>
+              clientPerms.canCreateCompanyWithContact && (
+                <button
+                  onClick={() => handleOpenCreateModal('company')}
+                  className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 flex-shrink-0"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>+ Nueva Empresa</span>
+                </button>
+              )
             ) : (
-              <button
-                onClick={() => handleOpenCreateModal('particular')}
-                className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 flex-shrink-0"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>+ Nuevo Particular</span>
-              </button>
+              clientPerms.canEditApplicants && (
+                <button
+                  onClick={() => handleOpenCreateModal('particular')}
+                  className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 flex-shrink-0"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>+ Nuevo Particular</span>
+                </button>
+              )
             )}
           </div>
         </div>
@@ -379,6 +398,7 @@ export default function ClientsPage() {
             <ParticularsTable
               customers={particularCustomers}
               loading={loading}
+              canEdit={clientPerms.canEditApplicants}
               onEdit={handleOpenEditModal}
             />
           )}

@@ -1,22 +1,87 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
 import { Profile } from '@/types/database.types';
 
-export async function loginWithCredentials(email: string, pass: string) {
+export interface LoginResult {
+  success: boolean;
+  user: any | null;
+  role: string | null;
+  profile: Profile | null;
+  error: string | null;
+}
+
+/**
+ * Mapea errores de Supabase Auth a mensajes claros y en español.
+ */
+export function formatAuthError(error: any): string {
+  if (!error) return 'Error desconocido al autenticar.';
+
+  const msg = (error.message || String(error)).toLowerCase();
+
+  if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
+    return 'Correo o contraseña incorrectos. Por favor verifique sus datos.';
+  }
+  if (msg.includes('email not confirmed')) {
+    return 'Su correo electrónico aún no ha sido confirmado en la plataforma.';
+  }
+  if (msg.includes('user not found')) {
+    return 'Usuario no encontrado. Verifique el correo o NIT ingresado.';
+  }
+  if (msg.includes('too many requests') || msg.includes('rate limit')) {
+    return 'Demasiados intentos fallidos. Por favor espere unos momentos antes de reintentar.';
+  }
+  if (msg.includes('network') || msg.includes('fetch') || msg.includes('connection')) {
+    return 'Problema de conexión con el servidor de autenticación. Verifique su conexión a internet.';
+  }
+
+  return error.message || 'Error al iniciar sesión. Por favor intente nuevamente.';
+}
+
+export async function loginWithCredentials(
+  identifier: string,
+  pass: string
+): Promise<LoginResult> {
   const supabase = createBrowserClient();
+
+  // 1. Limpieza preventiva de sesión local previa si existiera,
+  // garantizando que no queden residuos de tokens de otra cuenta.
+  try {
+    const { data: prevSessionData } = await supabase.auth.getSession();
+    if (prevSessionData?.session) {
+      await supabase.auth.signOut({ scope: 'local' });
+    }
+  } catch {
+    // Limpieza preventiva no bloqueante
+  }
+
+  // 2. Soporte de acceso corporativo por NIT:
+  // Si el identificador ingresado no contiene '@' y corresponde a un NIT numérico,
+  // se normaliza automáticamente al correo sintético canónico '{cleanNit}@corp.motojat.com'.
+  let resolvedEmail = (identifier || '').trim();
+  if (!resolvedEmail.includes('@')) {
+    const cleanNit = resolvedEmail.replace(/\D/g, '');
+    if (cleanNit.length >= 5) {
+      resolvedEmail = `${cleanNit}@corp.motojat.com`;
+    }
+  }
+
+  // 3. Autenticación con Supabase Auth
   const { data, error } = await supabase.auth.signInWithPassword({
-    email,
+    email: resolvedEmail,
     password: pass,
   });
 
-  if (error) {
-    throw new Error(error.message);
+  if (error || !data.user) {
+    // Retorno controlado sin lanzar excepciones ni contaminar la consola/dev overlay.
+    return {
+      success: false,
+      user: null,
+      role: null,
+      profile: null,
+      error: formatAuthError(error),
+    };
   }
 
-  // Synchronize session state to ensure PostgREST headers include Authorization: Bearer <access_token>
-  if (data.session) {
-    await supabase.auth.setSession(data.session);
-  }
-
+  // 4. Consulta de perfil y rol autoritativo
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('*')
@@ -24,17 +89,26 @@ export async function loginWithCredentials(email: string, pass: string) {
     .maybeSingle();
 
   if (profileError) {
-    console.error('Error fetching user profile:', profileError);
-    throw new Error(`Error al verificar los permisos del perfil: ${profileError.message}`);
+    // Si falla la verificación del perfil, limpiar sesión local para evitar sesión zombi
+    await supabase.auth.signOut({ scope: 'local' });
+    return {
+      success: false,
+      user: null,
+      role: null,
+      profile: null,
+      error: `Error al verificar los permisos del perfil: ${profileError.message}`,
+    };
   }
 
-  if (!profile) {
-    const metaRole = data.user.user_metadata?.role;
-    const safeRole = metaRole && ['OPERATOR', 'DRIVER', 'CLIENT_USER'].includes(metaRole) ? metaRole : 'CLIENT_USER';
-    return { user: data.user, role: safeRole, profile: null };
-  }
+  const role = profile?.role || data.user.user_metadata?.role || 'CLIENT_USER';
 
-  return { user: data.user, role: profile.role, profile: profile as Profile };
+  return {
+    success: true,
+    user: data.user,
+    role,
+    profile: (profile as Profile) || null,
+    error: null,
+  };
 }
 
 export async function getCurrentUserProfileClient(): Promise<Profile | null> {

@@ -22,7 +22,8 @@ import {
   Users,
   IdCard,
   CheckCircle2,
-  Clock
+  Clock,
+  Key
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -35,6 +36,7 @@ interface CompanyOverviewTabProps {
   portalEnabled: boolean;
   onNavigateTab: (tab: 'solicitantes' | 'contratos' | 'cuenta' | 'carreras') => void;
   onOpenEditCompany?: () => void;
+  onOpenCredentials?: () => void;
 }
 
 export default function CompanyOverviewTab({
@@ -44,6 +46,7 @@ export default function CompanyOverviewTab({
   portalEnabled,
   onNavigateTab,
   onOpenEditCompany,
+  onOpenCredentials,
 }: CompanyOverviewTabProps) {
   const [accountSummary, setAccountSummary] = useState<CompanyAccountSummary | null>(null);
   const [loadingFinancial, setLoadingFinancial] = useState(true);
@@ -94,7 +97,13 @@ export default function CompanyOverviewTab({
   }, [company.id, company.uses_ticket_contract]);
 
   useEffect(() => {
-    checkActiveContract();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void checkActiveContract();
+    });
+    return () => {
+      active = false;
+    };
   }, [checkActiveContract]);
 
   const loadSummary = useCallback(async () => {
@@ -110,7 +119,13 @@ export default function CompanyOverviewTab({
   }, [company.id]);
 
   useEffect(() => {
-    loadSummary();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadSummary();
+    });
+    return () => {
+      active = false;
+    };
   }, [company.tax_mode, loadSummary]);
 
   return (
@@ -223,10 +238,21 @@ export default function CompanyOverviewTab({
           </p>
         </div>
 
-        {/* Card 4: Portal Access */}
-        <div className="p-4 bg-[#0F172A]/70 border border-[#334155] rounded-xl space-y-1">
+        {/* Card 4: Portal Access & Credentials */}
+        <div
+          onClick={onOpenCredentials}
+          className={`p-4 bg-[#0F172A]/70 border rounded-xl space-y-1 transition-all ${
+            onOpenCredentials
+              ? 'cursor-pointer hover:bg-[#0F172A] border-amber-500/30 hover:border-amber-500/60'
+              : 'border-[#334155]'
+          }`}
+          title={onOpenCredentials ? 'Gestionar credenciales corporativas y contraseña' : undefined}
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">PORTAL EMPRESA</span>
+            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
+              <Key className="w-3.5 h-3.5 text-amber-400" />
+              PORTAL EMPRESA
+            </span>
             {portalEnabled ? <ShieldCheck className="w-4 h-4 text-emerald-400" /> : <ShieldAlert className="w-4 h-4 text-slate-500" />}
           </div>
           <div className="text-sm font-bold text-white pt-1">
@@ -235,6 +261,11 @@ export default function CompanyOverviewTab({
           <p className="text-[10px] text-slate-400 pt-0.5 font-mono">
             NIT: {company.nit || 'Sin NIT'}
           </p>
+          {onOpenCredentials && (
+            <p className="text-[10px] text-amber-400 hover:underline flex items-center gap-1 pt-0.5 font-semibold">
+              Gestionar credenciales →
+            </p>
+          )}
         </div>
       </div>
 
@@ -247,16 +278,29 @@ export default function CompanyOverviewTab({
               <Building2 className="w-4 h-4 text-[#FDDE12]" />
               <span>DATOS GENERALES DE LA EMPRESA</span>
             </h4>
-            {onOpenEditCompany && (
-              <button
-                onClick={onOpenEditCompany}
-                className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline flex items-center gap-1"
-                title="Editar datos de la empresa"
-              >
-                <FileText className="w-3 h-3 text-sky-400" />
-                <span>Editar Empresa</span>
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {onOpenCredentials && (
+                <button
+                  type="button"
+                  onClick={onOpenCredentials}
+                  className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 hover:underline flex items-center gap-1"
+                  title="Gestionar credenciales de acceso corporativo"
+                >
+                  <Key className="w-3 h-3 text-amber-400" />
+                  <span>Credenciales</span>
+                </button>
+              )}
+              {onOpenEditCompany && (
+                <button
+                  onClick={onOpenEditCompany}
+                  className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline flex items-center gap-1"
+                  title="Editar datos de la empresa"
+                >
+                  <FileText className="w-3 h-3 text-sky-400" />
+                  <span>Editar Empresa</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-2 text-xs">

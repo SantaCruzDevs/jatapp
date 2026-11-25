@@ -23,41 +23,20 @@ interface CompanyContractsTabProps {
   companyId: string;
   companyName: string;
   usesTicketContract: boolean;
+  canManage?: boolean;
 }
 
 export default function CompanyContractsTab({
   companyId,
   companyName,
   usesTicketContract,
+  canManage = false,
 }: CompanyContractsTabProps) {
   const [contracts, setContracts] = useState<CompanyContract[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [canAddContract, setCanAddContract] = useState(false);
+  const canAddContract = canManage;
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-
-  const checkUserPermissions = useCallback(async () => {
-    try {
-      const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single();
-
-      if (prof && (prof.role === 'SUPERADMIN' || prof.role === 'ADMIN')) {
-        setCanAddContract(true);
-      } else {
-        setCanAddContract(false);
-      }
-    } catch (e) {
-      console.warn('Error checking user contract permissions:', e);
-      setCanAddContract(false);
-    }
-  }, []);
 
   const loadContracts = useCallback(async () => {
     setLoading(true);
@@ -81,9 +60,14 @@ export default function CompanyContractsTab({
   }, [companyId]);
 
   useEffect(() => {
-    loadContracts();
-    checkUserPermissions();
-  }, [loadContracts, checkUserPermissions]);
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadContracts();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadContracts]);
 
   const activeContract = contracts.find((c) => c.status === 'active');
 

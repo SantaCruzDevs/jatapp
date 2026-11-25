@@ -2,14 +2,14 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
-import { getRides, createRide, assignDriverToRide, updateRideStatus, approveSurcharge, rejectSurcharge, reassignRideDriver, RideWithDetails } from '@/lib/services/rides';
+import { getRides, createRide, assignDriverToRide, updateRideStatus, approveSurcharge, rejectSurcharge, reassignRideDriver, confirmRideFare, RideWithDetails } from '@/lib/services/rides';
 import { isRideTicketEligible, cancelDigitalTicket } from '@/lib/services/tickets';
 import { getUserPermissions } from '@/lib/services/permissions';
 import { findCustomerByPhone, createCustomer, CustomerWithCompany, searchUnifiedRequesters, UnifiedRequesterItem } from '@/lib/services/customers';
-import { getDrivers, DriverWithProfile } from '@/lib/services/drivers';
-import { getCompanies } from '@/lib/services/companies';
+import { getDrivers, DriverWithProfile, matchesDriverQuery } from '@/lib/services/drivers';
+import { getCompanies, getCompanyDestinations } from '@/lib/services/companies';
 import { getRideTimeline, RideTimelineWithActor } from '@/lib/services/ride-timeline';
-import { Company, RideStatus, RidePriority, PaymentMethod, ReassignmentReasonCategory } from '@/types/database.types';
+import { Company, RideStatus, RidePriority, PaymentMethod, ReassignmentReasonCategory, CompanyDestination } from '@/types/database.types';
 import { createClient } from '@/lib/supabase/client';
 import { getDispatchSettings, saveDispatchSettings, DispatchSettings } from '@/lib/services/settings';
 import {
@@ -47,7 +47,8 @@ import {
   Settings,
   AlertTriangle,
   Star,
-  User
+  User,
+  Sparkles
 } from 'lucide-react';
 
 export default function OperationsPage() {
@@ -68,7 +69,7 @@ export default function OperationsPage() {
     assignedRedMin: 20,
   });
   const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
-  const [nowTimestamp, setNowTimestamp] = useState<number>(Date.now());
+  const [nowTimestamp, setNowTimestamp] = useState<number>(() => Date.now());
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [tempSettings, setTempSettings] = useState<DispatchSettings>(settings);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -124,11 +125,15 @@ export default function OperationsPage() {
   const [isReassignModalOpen, setIsReassignModalOpen] = useState(false);
   const [rideToReassign, setRideToReassign] = useState<RideWithDetails | null>(null);
   const [reassignDriverId, setReassignDriverId] = useState<string>('');
+  const [reassignSearchQuery, setReassignSearchQuery] = useState<string>('');
   const [reassignReasonCategory, setReassignReasonCategory] = useState<ReassignmentReasonCategory>('PINCHADURA');
   const [reassignReasonDetail, setReassignReasonDetail] = useState<string>('');
   const [isSubmittingReassign, setIsSubmittingReassign] = useState<boolean>(false);
 
   const [selectedRideTimeline, setSelectedRideTimeline] = useState<RideTimelineWithActor[]>([]);
+  const [quoteFareInput, setQuoteFareInput] = useState<string>('');
+  const [isConfirmingFare, setIsConfirmingFare] = useState<boolean>(false);
+  const [quoteFareError, setQuoteFareError] = useState<string | null>(null);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
 
   // Cancellation Modal Handler
@@ -217,6 +222,7 @@ export default function OperationsPage() {
     setErrorMsg(null);
     setRideToReassign(ride);
     setReassignDriverId('');
+    setReassignSearchQuery('');
     setReassignReasonCategory('PINCHADURA');
     setReassignReasonDetail('');
     setIsReassignModalOpen(true);
@@ -256,6 +262,7 @@ export default function OperationsPage() {
         setIsDetailModalOpen(false);
         setRideToReassign(null);
         setReassignDriverId('');
+        setReassignSearchQuery('');
         setReassignReasonDetail('');
         await loadData(true);
       }
@@ -282,6 +289,9 @@ export default function OperationsPage() {
   const [requesterPerson, setRequesterPerson] = useState('');
   const [requesterCompany, setRequesterCompany] = useState('Particular');
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('');
+  const [companyDestinations, setCompanyDestinations] = useState<CompanyDestination[]>([]);
+  const [selectedDestinationId, setSelectedDestinationId] = useState<string>('');
+  const [isLoadingDestinations, setIsLoadingDestinations] = useState<boolean>(false);
   const [pickupAddress, setPickupAddress] = useState('');
   const [destinationAddress, setDestinationAddress] = useState('');
   const [initialFare, setInitialFare] = useState<number>(20);
@@ -351,7 +361,10 @@ export default function OperationsPage() {
   };
 
   const driversRef = React.useRef<DriverWithProfile[]>(drivers);
-  driversRef.current = drivers;
+
+  useEffect(() => {
+    driversRef.current = drivers;
+  }, [drivers]);
 
   // Fetch all initial data
   const loadData = useCallback(async (isSilent = false) => {
@@ -670,17 +683,27 @@ export default function OperationsPage() {
 
   // Debounced Unified Search Handler (300ms, min 2 chars)
   useEffect(() => {
+    let active = true;
     const query = unifiedSearchQuery.trim();
     if (query.length < 2) {
-      setUnifiedSearchResults([]);
-      setIsSearchingUnified(false);
-      setShowSearchDropdown(false);
-      return;
+      queueMicrotask(() => {
+        if (!active) return;
+        setUnifiedSearchResults([]);
+        setIsSearchingUnified(false);
+        setShowSearchDropdown(false);
+      });
+      return () => {
+        active = false;
+      };
     }
 
-    setIsSearchingUnified(true);
+    queueMicrotask(() => {
+      if (active) setIsSearchingUnified(true);
+    });
     const timer = setTimeout(async () => {
+      if (!active) return;
       const { data, error } = await searchUnifiedRequesters(query);
+      if (!active) return;
       setIsSearchingUnified(false);
       if (error) {
         console.error('Error executing unified search:', error);
@@ -691,7 +714,10 @@ export default function OperationsPage() {
       }
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [unifiedSearchQuery]);
 
   const handleSelectRequesterItem = (item: UnifiedRequesterItem) => {
@@ -796,6 +822,70 @@ export default function OperationsPage() {
     }
   };
 
+  // Fetch active company tarifario when company changes
+  useEffect(() => {
+    let isMounted = true;
+
+    queueMicrotask(() => {
+      if (!isMounted) return;
+      // Reset previous route and default fare when company changes
+      setSelectedDestinationId('');
+      setInitialFare(20);
+
+      if (!selectedCompanyId) {
+        setCompanyDestinations([]);
+        setIsLoadingDestinations(false);
+        return;
+      }
+
+      setIsLoadingDestinations(true);
+    });
+
+    if (!selectedCompanyId) {
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    getCompanyDestinations(selectedCompanyId)
+      .then((destinations) => {
+        if (!isMounted) return;
+        const active = (destinations || []).filter((d) => d.is_active !== false);
+        setCompanyDestinations(active);
+      })
+      .catch((err) => {
+        console.error('Error al cargar tarifario corporativo:', err);
+        if (isMounted) setCompanyDestinations([]);
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingDestinations(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedCompanyId]);
+
+  // Handle route selection from tarifario
+  const handleDestinationSelect = (destId: string) => {
+    setSelectedDestinationId(destId);
+    if (!destId) {
+      setInitialFare(20);
+      return;
+    }
+    if (destId === 'custom') {
+      return;
+    }
+    const match = companyDestinations.find((d) => d.id === destId);
+    if (match) {
+      setInitialFare(Number(match.base_fare));
+      setDestinationAddress(match.destination_address);
+      if (match.origin_address && match.origin_address.trim() !== '') {
+        setPickupAddress(match.origin_address);
+      }
+    }
+  };
+
   // Create Customer On-the-Fly if desired
   const handleQuickCreateCustomer = async () => {
     if (!requesterPerson.trim() || !phoneSearch.trim()) {
@@ -824,8 +914,31 @@ export default function OperationsPage() {
   // Submit New Ride
   const handleCreateRideSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!requesterPerson.trim() || !pickupAddress.trim() || !destinationAddress.trim()) {
-      setErrorMsg('Por favor completa los campos obligatorios: Solicitante, Origen y Destino.');
+
+    const cleanRequester = requesterPerson.trim();
+    const cleanPickup = pickupAddress.trim();
+    const cleanDest = destinationAddress.trim();
+    const cleanCargo = cargoDescription.trim();
+    const cleanObservations = observations.trim();
+
+    if (!cleanRequester) {
+      setErrorMsg('Por favor ingrese el nombre de la persona solicitante.');
+      return;
+    }
+    if (!cleanPickup) {
+      setErrorMsg('Por favor ingrese la dirección de origen / recojo.');
+      return;
+    }
+    if (!cleanDest) {
+      setErrorMsg('Por favor ingrese la dirección de destino / entrega.');
+      return;
+    }
+    if (!cleanCargo) {
+      setErrorMsg('El campo "¿Qué lleva? / Contenido o carga" es obligatorio.');
+      return;
+    }
+    if (!cleanObservations) {
+      setErrorMsg('El campo "Persona que recibe e instrucciones de entrega" es obligatorio.');
       return;
     }
 
@@ -837,7 +950,8 @@ export default function OperationsPage() {
 
     if (isOffline) {
       const offlineUuid = `off_ride_${crypto.randomUUID()}`;
-      const offlineRideCode = `JAT-OFF-${Math.floor(100000 + Math.random() * 900000)}`;
+      const randomSuffix = 100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+      const offlineRideCode = `JAT-OFF-${randomSuffix}`;
       const nowIso = new Date().toISOString();
 
       const offRide: OfflineRide = {
@@ -846,9 +960,9 @@ export default function OperationsPage() {
         customer_id: foundCustomer?.id || null,
         company_id: selectedCompanyId || null,
         requester_company: requesterCompany || 'Particular',
-        requester_person: requesterPerson.trim(),
-        pickup_address: pickupAddress.trim(),
-        destination_address: destinationAddress.trim(),
+        requester_person: cleanRequester,
+        pickup_address: cleanPickup,
+        destination_address: cleanDest,
         initial_fare: Number(initialFare),
         wait_time_minutes: Number(waitTimeMinutes),
         wait_time_cost: Number(waitTimeCost),
@@ -857,8 +971,8 @@ export default function OperationsPage() {
         priority,
         driver_id: null,
         payment_method: paymentMethod,
-        observations: observations?.trim() || null,
-        cargo_description: cargoDescription?.trim() || null,
+        observations: cleanObservations,
+        cargo_description: cleanCargo,
         created_at: nowIso,
         updated_at: nowIso,
         is_offline_only: true,
@@ -892,17 +1006,17 @@ export default function OperationsPage() {
       customer_id: foundCustomer?.id || null,
       company_id: selectedCompanyId || null,
       requester_company: requesterCompany || 'Particular',
-      requester_person: requesterPerson,
-      pickup_address: pickupAddress,
-      destination_address: destinationAddress,
+      requester_person: cleanRequester,
+      pickup_address: cleanPickup,
+      destination_address: cleanDest,
       initial_fare: Number(initialFare),
       wait_time_minutes: Number(waitTimeMinutes),
       wait_time_cost: Number(waitTimeCost),
       total_fare: totalFare,
       priority,
       payment_method: paymentMethod,
-      observations,
-      cargo_description: cargoDescription,
+      observations: cleanObservations,
+      cargo_description: cleanCargo,
     });
 
     setIsSubmittingRide(false);
@@ -931,6 +1045,9 @@ export default function OperationsPage() {
     setRequesterPerson('');
     setRequesterCompany('Particular');
     setSelectedCompanyId('');
+    setCompanyDestinations([]);
+    setSelectedDestinationId('');
+    setIsLoadingDestinations(false);
     setPickupAddress('');
     setDestinationAddress('');
     setInitialFare(20);
@@ -1120,6 +1237,17 @@ export default function OperationsPage() {
   // State Transitions
   const handleTransitionStatus = async (ride: RideWithDetails, newStatus: RideStatus) => {
     setErrorMsg(null);
+
+    if (newStatus === 'ontheway') {
+      if (ride.fare_status === 'pending_confirmation') {
+        setErrorMsg(`No se puede iniciar la carrera ${ride.ride_code}: La tarifa está pendiente de cotización y confirmación por Central.`);
+        return;
+      }
+      if (Number(ride.total_fare) <= 0) {
+        setErrorMsg(`No se puede iniciar la carrera ${ride.ride_code}: La tarifa total debe ser estrictamente mayor a 0.00 Bs.`);
+        return;
+      }
+    }
     const nowIso = new Date().toISOString();
 
     // Optimistic local state update
@@ -1186,9 +1314,75 @@ export default function OperationsPage() {
     }
   };
 
+  // Confirm Pending Fare
+  const handleConfirmFare = async () => {
+    if (!selectedRideForDetail) return;
+    const parsedFare = parseFloat(quoteFareInput);
+    if (isNaN(parsedFare) || !isFinite(parsedFare) || parsedFare <= 0) {
+      setQuoteFareError('Ingrese un importe numérico válido y estrictamente mayor a 0.00 Bs.');
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `¿Confirma cotizar y fijar la tarifa de la carrera ${selectedRideForDetail.ride_code} en Bs. ${parsedFare.toFixed(2)}?\n\nEsta acción registrará la tarifa en el sistema y permitirá iniciar el viaje.`
+    );
+    if (!confirmed) return;
+
+    try {
+      setIsConfirmingFare(true);
+      setQuoteFareError(null);
+
+      const res = await confirmRideFare(selectedRideForDetail.id, parsedFare);
+      if (!res.success) {
+        setQuoteFareError(res.error || 'Error al confirmar la tarifa.');
+        return;
+      }
+
+      setSuccessMsg(`Tarifa de la carrera ${selectedRideForDetail.ride_code} confirmada exitosamente en Bs. ${parsedFare.toFixed(2)}.`);
+
+      const newInitial = res.initial_fare ?? parsedFare;
+      const newTotal = res.total_fare ?? parsedFare;
+
+      setSelectedRideForDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              initial_fare: newInitial,
+              total_fare: newTotal,
+              fare_status: 'confirmed',
+            }
+          : null
+      );
+
+      setRides((prev) =>
+        prev.map((r) =>
+          r.id === selectedRideForDetail.id
+            ? {
+                ...r,
+                initial_fare: newInitial,
+                total_fare: newTotal,
+                fare_status: 'confirmed',
+              }
+            : r
+        )
+      );
+
+      const { data: timelineData } = await getRideTimeline(selectedRideForDetail.id);
+      setSelectedRideTimeline(timelineData || []);
+
+      await loadData(true);
+    } catch (err: any) {
+      setQuoteFareError(err.message || 'Error inesperado al confirmar la tarifa.');
+    } finally {
+      setIsConfirmingFare(false);
+    }
+  };
+
   // View Detail & Timeline Modal
   const handleOpenDetailModal = async (r: RideWithDetails) => {
     setSelectedRideForDetail(r);
+    setQuoteFareInput(r.initial_fare && Number(r.initial_fare) > 0 ? Number(r.initial_fare).toString() : '');
+    setQuoteFareError(null);
     setIsDetailModalOpen(true);
     setLoadingTimeline(true);
 
@@ -1879,6 +2073,69 @@ export default function OperationsPage() {
                 </div>
               </div>
 
+              {/* Tarifario Corporativo Selector (condicional si la empresa tiene tarifario activo) */}
+              {isLoadingDestinations && (
+                <div className="p-3 bg-slate-800/60 border border-slate-700/60 rounded-xl text-slate-400 text-xs flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FDDE12]" />
+                  <span>Consultando tarifario configurado para {requesterCompany}...</span>
+                </div>
+              )}
+
+              {!isLoadingDestinations && companyDestinations.length > 0 && (
+                <div className="p-3.5 bg-gradient-to-r from-amber-500/10 via-slate-800/80 to-[#1E293B] border border-amber-400/40 rounded-xl space-y-2.5 animate-fadeIn">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#FDDE12] flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-[#FDDE12]" />
+                      <span>Rutas y Tarifario de {requesterCompany}</span>
+                    </label>
+                    <span className="text-[10px] px-2 py-0.5 bg-amber-400/20 text-[#FDDE12] border border-amber-400/30 rounded-full font-semibold">
+                      {companyDestinations.length} {companyDestinations.length === 1 ? 'ruta configurada' : 'rutas configuradas'}
+                    </span>
+                  </div>
+
+                  <div>
+                    <select
+                      value={selectedDestinationId}
+                      onChange={(e) => handleDestinationSelect(e.target.value)}
+                      className="w-full bg-[#0F172A] border border-amber-400/50 rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-[#FDDE12] text-xs font-medium cursor-pointer"
+                    >
+                      <option value="">-- Seleccionar ruta del tarifario --</option>
+                      {companyDestinations.map((dest) => (
+                        <option key={dest.id} value={dest.id}>
+                          {dest.label} — Bs. {Number(dest.base_fare).toFixed(2)}
+                        </option>
+                      ))}
+                      <option value="custom">Otras (Ingresar importe manualmente)</option>
+                    </select>
+                  </div>
+
+                  {/* Detalle visual de la ruta seleccionada */}
+                  {selectedDestinationId && selectedDestinationId !== 'custom' && (
+                    <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/30 rounded-lg text-emerald-300 text-[11px] flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                        <div>
+                          <span>Tarifa aplicada: <strong className="text-white">{companyDestinations.find((d) => d.id === selectedDestinationId)?.label}</strong></span>
+                          <span className="text-emerald-400/80 text-[10px] block">
+                            Destino fijado: {companyDestinations.find((d) => d.id === selectedDestinationId)?.destination_address}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="font-mono font-bold text-[#FDDE12] text-sm ml-2 flex-shrink-0">
+                        Bs. {Number(companyDestinations.find((d) => d.id === selectedDestinationId)?.base_fare).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+
+                  {selectedDestinationId === 'custom' && (
+                    <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-[11px] flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                      <span>Ruta fuera de tarifario («Otras»): puede introducir libremente las direcciones y la tarifa en los pasos siguientes.</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Step 3: Addresses */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1912,22 +2169,49 @@ export default function OperationsPage() {
 
               {/* Step 4: Fare Calculation */}
               <div className="p-4 bg-[#0F172A] border border-[#334155] rounded-xl space-y-3">
-                <h4 className="font-bold text-slate-200 text-xs flex items-center gap-2">
-                  <DollarSign className="w-4 h-4 text-emerald-400" />
-                  <span>Paso 4: Estructura Financiera & Tarifa (Bs.)</span>
-                </h4>
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-200 text-xs flex items-center gap-2">
+                    <DollarSign className="w-4 h-4 text-emerald-400" />
+                    <span>Paso 4: Estructura Financiera & Tarifa (Bs.)</span>
+                  </h4>
+                  {selectedDestinationId && selectedDestinationId !== 'custom' && (
+                    <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded text-[10px] font-bold flex items-center gap-1">
+                      ✓ Tarifa fija de tarifario
+                    </span>
+                  )}
+                  {selectedDestinationId === 'custom' && (
+                    <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded text-[10px] font-bold">
+                      Tarifa manual (Otras)
+                    </span>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-slate-400 text-[11px] mb-1">Tarifa Base (Bs.)</label>
+                    <label className="block text-slate-400 text-[11px] mb-1">
+                      Tarifa Base (Bs.)
+                      {selectedDestinationId && selectedDestinationId !== 'custom' && (
+                        <span className="text-emerald-400 text-[10px] ml-1 font-semibold">(Bloqueada por tarifario)</span>
+                      )}
+                    </label>
                     <input
                       type="number"
                       step="0.50"
                       min="0"
                       value={initialFare}
+                      readOnly={Boolean(selectedDestinationId && selectedDestinationId !== 'custom')}
                       onChange={(e) => setInitialFare(Number(e.target.value))}
-                      className="w-full bg-[#1E293B] border border-[#334155] rounded-xl px-3 py-1.5 text-white focus:outline-none focus:border-[#FDDE12]"
+                      className={`w-full border rounded-xl px-3 py-1.5 text-white focus:outline-none ${
+                        selectedDestinationId && selectedDestinationId !== 'custom'
+                          ? 'bg-[#0F172A] border-emerald-500/50 cursor-not-allowed font-mono font-bold text-emerald-300'
+                          : 'bg-[#1E293B] border-[#334155] focus:border-[#FDDE12]'
+                      }`}
                     />
+                    {selectedDestinationId && selectedDestinationId !== 'custom' && (
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Para ingresar un importe manual, seleccione <strong className="text-amber-300">«Otras»</strong> en el tarifario.
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1982,9 +2266,12 @@ export default function OperationsPage() {
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">¿Qué Lleva? / Contenido o Carga</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  ¿Qué lleva? / Contenido o carga <span className="text-rose-400">*</span>
+                </label>
                 <input
                   type="text"
+                  required
                   placeholder="Ej. Documentos confidenciales, paquete repuestos 3kg, caja médica..."
                   value={cargoDescription}
                   onChange={(e) => setCargoDescription(e.target.value)}
@@ -1993,10 +2280,13 @@ export default function OperationsPage() {
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">Observaciones / Instrucciones Específicas</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  Persona que recibe e instrucciones de entrega <span className="text-rose-400">*</span>
+                </label>
                 <textarea
                   rows={2}
-                  placeholder="Ej. Preguntar por recepción o llevar factura a nombre de empresa..."
+                  required
+                  placeholder="Ej. Recibe María López, llamar al llegar, entregar en recepción..."
                   value={observations}
                   onChange={(e) => setObservations(e.target.value)}
                   className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-[#FDDE12]"
@@ -2083,24 +2373,10 @@ export default function OperationsPage() {
               {drivers.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-6">No hay conductores registrados en la flota.</p>
               ) : (() => {
-                const searchClean = driverSearchQuery.trim().toLowerCase();
+                const searchTrimmed = driverSearchQuery.trim();
                 const filteredList = drivers.filter((driver) => {
-                  if (!searchClean) return true;
-                  const movilStr = driver.movil_number ? `#${driver.movil_number}` : '';
-                  const movilNumOnly = driver.movil_number ? String(driver.movil_number) : '';
-                  const fullName = (driver.profile?.full_name || '').toLowerCase();
-                  const vehicle = (driver.vehicle_type || '').toLowerCase();
-                  const plate = (driver.vehicle_plate || '').toLowerCase();
-                  const zone = (driver.zone || '').toLowerCase();
-
-                  return (
-                    movilStr.includes(searchClean) ||
-                    movilNumOnly.includes(searchClean) ||
-                    fullName.includes(searchClean) ||
-                    vehicle.includes(searchClean) ||
-                    plate.includes(searchClean) ||
-                    zone.includes(searchClean)
-                  );
+                  if (!searchTrimmed) return true;
+                  return matchesDriverQuery(driver, driverSearchQuery);
                 });
 
                 if (filteredList.length === 0) {
@@ -2262,7 +2538,16 @@ export default function OperationsPage() {
                   )}
                 </p>
                 <p className="text-slate-300">Forma de Pago: <strong className="text-white">{selectedRideForDetail.payment_method || 'Efectivo'}</strong></p>
-                <p className="text-[#FDDE12] font-bold text-sm">Tarifa Total: Bs. {Number(selectedRideForDetail.total_fare).toFixed(2)}</p>
+                <p className="text-[#FDDE12] font-bold text-sm">
+                  Tarifa Total:{' '}
+                  {selectedRideForDetail.fare_status === 'pending_confirmation' ? (
+                    <span className="text-amber-400 italic text-xs font-normal">
+                      [ Pendiente de cotización ]
+                    </span>
+                  ) : (
+                    `Bs. ${Number(selectedRideForDetail.total_fare).toFixed(2)}`
+                  )}
+                </p>
               </div>
 
               <div className="sm:col-span-2 p-3 bg-[#0F172A] border border-[#334155] rounded-xl space-y-2">
@@ -2278,12 +2563,72 @@ export default function OperationsPage() {
                   </p>
                 )}
                 {selectedRideForDetail.observations && (
-                  <p className="text-slate-400 italic bg-slate-900/60 p-2 rounded-lg text-[11px]">
-                    Obs: &quot;{selectedRideForDetail.observations}&quot;
+                  <p className="text-slate-300 bg-slate-900/60 border border-slate-800 p-2 rounded-lg text-[11px]">
+                    <span className="text-slate-400 font-semibold">Persona que recibe e instrucciones:</span> &quot;{selectedRideForDetail.observations}&quot;
                   </p>
                 )}
               </div>
             </div>
+
+            {/* PENDING FARE CONFIRMATION SECTION (MÓDULO A & B) */}
+            {selectedRideForDetail.fare_status === 'pending_confirmation' && (
+              <div className="p-4 bg-amber-500/10 border-2 border-amber-500/60 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-5 h-5 text-[#FDDE12] animate-pulse flex-shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-[#FDDE12] text-xs uppercase tracking-wide">
+                        Tarifa Pendiente de Cotización
+                      </h4>
+                      <p className="text-[11px] text-amber-200/90">
+                        Esta carrera fue solicitada sin tarifa configurada. El operador debe ingresar y confirmar la tarifa acordada antes de que el motoquero pueda iniciar el viaje.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 bg-amber-500/20 text-[#FDDE12] border border-amber-400 text-[10px] font-extrabold rounded uppercase">
+                    COTIZACIÓN PENDIENTE
+                  </span>
+                </div>
+
+                <div className="bg-[#0F172A] p-3 rounded-lg border border-[#334155] space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <label className="text-[11px] text-slate-300 font-medium block">
+                        Tarifa Base Acordada (Bs.):
+                      </label>
+                      <span className="text-[10px] text-slate-500">
+                        Ruta: {selectedRideForDetail.pickup_address} → {selectedRideForDetail.destination_address}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-2 text-xs font-bold text-slate-400">Bs.</span>
+                        <input
+                          type="number"
+                          step="0.50"
+                          min="1"
+                          placeholder="0.00"
+                          value={quoteFareInput}
+                          onChange={(e) => setQuoteFareInput(e.target.value)}
+                          className="w-28 pl-9 pr-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-sm text-white font-mono font-bold focus:border-[#FDDE12] focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        onClick={handleConfirmFare}
+                        disabled={isConfirmingFare || !quoteFareInput || Number(quoteFareInput) <= 0}
+                        className="py-1.5 px-3 bg-[#FDDE12] hover:bg-yellow-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isConfirmingFare ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        <span>Confirmar Tarifa</span>
+                      </button>
+                    </div>
+                  </div>
+                  {quoteFareError && (
+                    <p className="text-[11px] text-rose-400 font-semibold">{quoteFareError}</p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* PENDING SURCHARGE APPROVAL SECTION */}
             {selectedRideForDetail.surcharge_status === 'pending' && (
@@ -2952,6 +3297,8 @@ export default function OperationsPage() {
                 onClick={() => {
                   setIsReassignModalOpen(false);
                   setRideToReassign(null);
+                  setReassignDriverId('');
+                  setReassignSearchQuery('');
                   setErrorMsg(null);
                 }}
                 className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-[#0F172A]"
@@ -3016,7 +3363,7 @@ export default function OperationsPage() {
             </div>
 
             <form onSubmit={handleConfirmReassignSubmit} className="space-y-4 text-xs">
-              {/* Candidate Driver Selection with Preassignment Capacity Awareness */}
+              {/* Candidate Driver Dynamic Search with Capacity Awareness */}
               <div>
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
                   Nuevo Motoquero Receptor <span className="text-rose-400">*</span>
@@ -3045,24 +3392,137 @@ export default function OperationsPage() {
                     );
                   }
 
+                  const selectedReassignDriver = drivers.find((d) => d.id === reassignDriverId);
+
+                  // 1. If a driver is already selected, show the selection card with a clear/change button
+                  if (selectedReassignDriver && reassignDriverId) {
+                    const countOnTheWay = rides.filter((r) => r.driver_id === selectedReassignDriver.id && r.status === 'ontheway').length;
+                    const isPreassign = countOnTheWay > 0;
+                    return (
+                      <div className="p-3 bg-emerald-500/15 border border-emerald-500/40 rounded-xl flex items-center justify-between animate-fadeIn">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-slate-900 border border-emerald-500/50 text-[#FDDE12] font-mono font-extrabold flex items-center justify-center text-sm shadow-sm">
+                            #{selectedReassignDriver.movil_number}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-white text-xs">
+                                {selectedReassignDriver.profile?.full_name || `Motoquero #${selectedReassignDriver.movil_number}`}
+                              </span>
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                isPreassign
+                                  ? 'bg-purple-500/20 text-purple-300 border-purple-500/30'
+                                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                              }`}>
+                                {isPreassign ? 'Preasignación' : 'Disponible'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400">
+                              Motoquero receptor seleccionado ({selectedReassignDriver.vehicle_type || 'Moto'})
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReassignDriverId('');
+                            setReassignSearchQuery('');
+                          }}
+                          className="text-xs text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition-colors"
+                          title="Cambiar motoquero receptor"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  // 2. Otherwise, show the dynamic search bar (no list shown until user types)
+                  const searchTrimmed = reassignSearchQuery.trim();
+                  const matchingCandidates = searchTrimmed
+                    ? candidateDrivers.filter((drv) => matchesDriverQuery(drv, reassignSearchQuery))
+                    : [];
+
                   return (
-                    <select
-                      required
-                      value={reassignDriverId}
-                      onChange={(e) => setReassignDriverId(e.target.value)}
-                      className="w-full bg-[#0F172A] border border-[#334155] rounded-xl px-3.5 py-2.5 text-white focus:outline-none focus:border-amber-400 text-xs"
-                    >
-                      <option value="">-- Seleccionar Motoquero Receptor --</option>
-                      {candidateDrivers.map((drv) => {
-                        const countOnTheWay = rides.filter((r) => r.driver_id === drv.id && r.status === 'ontheway').length;
-                        const isPreassignCandidate = countOnTheWay > 0;
-                        return (
-                          <option key={drv.id} value={drv.id}>
-                            Móvil #{drv.movil_number} - {drv.profile?.full_name || 'Sin Nombre'} ({drv.vehicle_type || 'Moto'}) {isPreassignCandidate ? '— [Preasignación]' : '— [Disponible]'}
-                          </option>
-                        );
-                      })}
-                    </select>
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                        <input
+                          type="text"
+                          placeholder="Buscar por móvil o nombre del motoquero..."
+                          value={reassignSearchQuery}
+                          onChange={(e) => setReassignSearchQuery(e.target.value)}
+                          className="w-full bg-[#0F172A] border border-[#334155] rounded-xl pl-10 pr-10 py-2.5 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-amber-400"
+                        />
+                        {reassignSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setReassignSearchQuery('')}
+                            className="absolute right-3 top-2.5 text-slate-400 hover:text-white p-0.5 rounded"
+                            title="Limpiar búsqueda"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Do NOT show any list when search query is empty */}
+                      {!searchTrimmed && (
+                        <p className="text-[11px] text-slate-500 italic pl-1">
+                          Escriba el número de móvil o nombre del motoquero para buscar candidatos disponibles...
+                        </p>
+                      )}
+
+                      {/* When user types and no matching candidates found */}
+                      {searchTrimmed && matchingCandidates.length === 0 && (
+                        <div className="p-3 text-center bg-[#0F172A] border border-[#334155] rounded-xl text-slate-400 text-xs space-y-1">
+                          <p className="font-semibold text-white">Sin resultados para &quot;{reassignSearchQuery}&quot;</p>
+                          <p className="text-slate-500 text-[11px]">No se encontró ningún motoquero disponible con ese móvil o nombre.</p>
+                        </div>
+                      )}
+
+                      {/* Matching results dropdown */}
+                      {searchTrimmed && matchingCandidates.length > 0 && (
+                        <div className="space-y-1 max-h-48 overflow-y-auto bg-[#0F172A] border border-[#334155] rounded-xl p-1.5 shadow-xl">
+                          {matchingCandidates.map((drv) => {
+                            const countOnTheWay = rides.filter((r) => r.driver_id === drv.id && r.status === 'ontheway').length;
+                            const isPreassignCandidate = countOnTheWay > 0;
+                            return (
+                              <button
+                                key={drv.id}
+                                type="button"
+                                onClick={() => {
+                                  setReassignDriverId(drv.id);
+                                  setReassignSearchQuery('');
+                                }}
+                                className="w-full text-left p-2 rounded-lg hover:bg-slate-800 transition-colors flex items-center justify-between text-xs group"
+                              >
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 text-[#FDDE12] font-mono font-bold flex items-center justify-center text-xs flex-shrink-0 group-hover:border-[#FDDE12]">
+                                    #{drv.movil_number}
+                                  </span>
+                                  <div>
+                                    <p className="font-bold text-white group-hover:text-[#FDDE12]">
+                                      {drv.profile?.full_name || `Motoquero #${drv.movil_number}`}
+                                    </p>
+                                    <p className="text-[10px] text-slate-400">
+                                      {drv.vehicle_type || 'Moto'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
+                                  isPreassignCandidate
+                                    ? 'bg-purple-500/10 text-purple-300 border-purple-500/30'
+                                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                }`}>
+                                  {isPreassignCandidate ? 'Preasignación' : 'Disponible'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })()}
               </div>
@@ -3112,6 +3572,8 @@ export default function OperationsPage() {
                   onClick={() => {
                     setIsReassignModalOpen(false);
                     setRideToReassign(null);
+                    setReassignDriverId('');
+                    setReassignSearchQuery('');
                     setErrorMsg(null);
                   }}
                   className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition-colors text-xs"
@@ -3120,10 +3582,7 @@ export default function OperationsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    isSubmittingReassign ||
-                    drivers.filter((d) => d.status === 'available' && d.id !== rideToReassign?.driver_id).length === 0
-                  }
+                  disabled={isSubmittingReassign || !reassignDriverId}
                   className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-[#0F172A] font-bold rounded-xl shadow-lg transition-all flex items-center gap-2 text-xs disabled:opacity-50"
                 >
                   {isSubmittingReassign && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -3207,9 +3666,22 @@ function RideCard({
 
       {/* Surcharge Pending Warning Badge */}
       {ride.surcharge_status === 'pending' && (
-        <div className="px-2 py-1 bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[10px] font-extrabold rounded-md flex items-center gap-1 animate-pulse">
+        <button
+          type="button"
+          onClick={onViewDetail}
+          title="Ver detalle y gestionar sobrecargo pendiente"
+          className="w-full text-left px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 hover:border-amber-400 text-amber-300 text-[10px] font-extrabold rounded-md flex items-center gap-1 animate-pulse cursor-pointer transition-colors focus:outline-none focus:ring-1 focus:ring-amber-400"
+        >
           <AlertCircle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
           <span>Sobrecargo Pendiente: +Bs. {Number(ride.surcharge_amount || 0).toFixed(2)}</span>
+        </button>
+      )}
+
+      {/* Fare Pending Confirmation Alert Badge (MÓDULO A) */}
+      {ride.fare_status === 'pending_confirmation' && (
+        <div className="px-2 py-1 bg-amber-500/20 border border-amber-400/70 text-[#FDDE12] text-[10px] font-extrabold rounded-md flex items-center gap-1.5 animate-pulse shadow-sm">
+          <AlertTriangle className="w-3.5 h-3.5 text-[#FDDE12] flex-shrink-0" />
+          <span className="tracking-wide uppercase">TARIFA PENDIENTE DE COTIZACIÓN</span>
         </div>
       )}
 
@@ -3247,7 +3719,13 @@ function RideCard({
         )}
 
         <div className="font-bold text-white font-mono">
-          Bs. {Number(ride.total_fare).toFixed(2)}
+          {ride.fare_status === 'pending_confirmation' ? (
+            <span className="text-amber-300 italic text-[10px] font-sans">
+              Por cotizar
+            </span>
+          ) : (
+            `Bs. ${Number(ride.total_fare).toFixed(2)}`
+          )}
         </div>
       </div>
 
@@ -3273,7 +3751,9 @@ function RideCard({
           {ride.status === 'assigned' && onStartOnTheWay && (
             <button
               onClick={onStartOnTheWay}
-              className="px-2 py-1 bg-purple-500 hover:bg-purple-400 text-white font-bold rounded text-[10px]"
+              disabled={ride.fare_status === 'pending_confirmation' || Number(ride.total_fare) <= 0}
+              title={ride.fare_status === 'pending_confirmation' ? 'Tarifa pendiente de cotización por Central' : 'Iniciar carrera'}
+              className="px-2 py-1 bg-purple-500 hover:bg-purple-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold rounded text-[10px]"
             >
               En Camino
             </button>

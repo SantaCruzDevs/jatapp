@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getTicketDeliveries,
   sendTicketEmail,
   sendTicketWhatsApp,
   TicketDeliveryLog,
 } from '@/lib/services/ticket-delivery';
+import { getCurrentUserProfileClient } from '@/lib/services/auth';
 import { Mail, MessageSquare, RefreshCw, CheckCircle2, AlertCircle, Clock, Send } from 'lucide-react';
 
 interface TicketDeliveryControlsProps {
@@ -24,20 +25,84 @@ export default function TicketDeliveryControls({
 }: TicketDeliveryControlsProps) {
   const [deliveries, setDeliveries] = useState<TicketDeliveryLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isDriverRole, setIsDriverRole] = useState(false);
+  const [roleChecked, setRoleChecked] = useState(false);
+  const [schemaUnavailable, setSchemaUnavailable] = useState(false);
+  const [loadErrorMsg, setLoadErrorMsg] = useState<string | null>(null);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const requestSeqRef = useRef(0);
+
+  // Resolver el rol una sola vez al montar el componente
+  useEffect(() => {
+    let active = true;
+    const resolveUserRole = async () => {
+      try {
+        const profile = await getCurrentUserProfileClient();
+        if (!active) return;
+        const driver = profile?.role === 'DRIVER';
+        setIsDriverRole(driver);
+        setRoleChecked(true);
+        if (driver) {
+          setLoading(false);
+        }
+      } catch (err: unknown) {
+        if (!active) return;
+        setIsDriverRole(false);
+        setRoleChecked(true);
+        setLoading(false);
+        setLoadErrorMsg((err as Error).message || 'Error al verificar perfil de usuario.');
+      }
+    };
+
+    resolveUserRole();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadLogs = useCallback(async () => {
+    if (!roleChecked || isDriverRole) return;
+
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
-    const { data } = await getTicketDeliveries(rideId);
-    if (data) setDeliveries(data);
-    setLoading(false);
-  }, [rideId]);
+    setLoadErrorMsg(null);
+
+    try {
+      const { data, error, unavailable } = await getTicketDeliveries(rideId);
+      if (reqId !== requestSeqRef.current) return;
+
+      if (unavailable) {
+        setSchemaUnavailable(true);
+        setDeliveries([]);
+      } else if (error) {
+        setSchemaUnavailable(false);
+        setLoadErrorMsg(error.message);
+      } else {
+        setSchemaUnavailable(false);
+        if (data) setDeliveries(data);
+      }
+    } catch (err: unknown) {
+      if (reqId !== requestSeqRef.current) return;
+      setLoadErrorMsg((err as Error).message || 'Error al cargar registros de entrega.');
+    } finally {
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [rideId, roleChecked, isDriverRole]);
 
   useEffect(() => {
-    loadLogs();
-  }, [loadLogs]);
+    if (!roleChecked || isDriverRole) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadLogs();
+    });
+    return () => {
+      active = false;
+    };
+  }, [roleChecked, isDriverRole, loadLogs]);
 
   const latestEmail = deliveries.find((d) => d.channel === 'email');
   const latestWhatsApp = deliveries.find((d) => d.channel === 'whatsapp');
@@ -80,6 +145,21 @@ export default function TicketDeliveryControls({
     }
   };
 
+  if (!roleChecked || isDriverRole) {
+    return null;
+  }
+
+  if (schemaUnavailable) {
+    return (
+      <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-4 flex items-center justify-between gap-3 shadow-lg print:hidden">
+        <div className="flex items-center gap-2.5 text-slate-300 text-xs">
+          <Send className="w-4 h-4 text-slate-400 flex-shrink-0" />
+          <span>Entrega digital por Email y WhatsApp no disponible actualmente en este entorno.</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 space-y-4 shadow-lg print:hidden">
       <div className="flex items-center justify-between border-b border-[#334155] pb-3">
@@ -91,6 +171,14 @@ export default function TicketDeliveryControls({
           Email & WhatsApp Cloud API
         </span>
       </div>
+
+      {/* Load Error Banner (unexpected errors for authorized roles) */}
+      {loadErrorMsg && (
+        <div className="p-3 rounded-xl text-xs flex items-center gap-2 bg-rose-500/10 border border-rose-500/30 text-rose-400">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          <span>{loadErrorMsg}</span>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedbackMsg && (

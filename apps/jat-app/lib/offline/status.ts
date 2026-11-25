@@ -4,6 +4,8 @@
  * Distinguishes "device connected to local network" vs "can reach Supabase backend".
  */
 
+import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+
 export interface ConnectionState {
   isOnline: boolean;
   isBackendReachable: boolean;
@@ -42,7 +44,8 @@ export async function checkRealBackendHealth(): Promise<boolean> {
     return false;
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno en health-check offline)
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'lib/offline/status') : undefined;
   if (!supabaseUrl) {
     updateState(true, true);
     return true;

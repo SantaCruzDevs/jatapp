@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
 import { getProfiles, updateProfile, updateProfileRole, createUser, completeDriverProfile, formatProfileError, ProfileWithDriver } from '@/lib/services/users';
 import { getNextAvailableMovilNumber } from '@/lib/services/drivers';
-import { uploadAvatar, deleteAvatar, validateAvatarFile } from '@/lib/services/storage';
+import { uploadAvatar, deleteAvatar, validateAvatarFile, resolveAvatarUrl } from '@/lib/services/storage';
 import { createClient } from '@/lib/supabase/client';
 import { UserRole } from '@/types/database.types';
 import { 
@@ -147,7 +147,13 @@ export default function UsersAdminPage() {
   }, [roleFilter, searchQuery]);
 
   useEffect(() => {
-    fetchUsers();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchUsers();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchUsers]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -545,9 +551,10 @@ export default function UsersAdminPage() {
                   {profiles.map((prof) => (
                     <tr key={prof.id} className="hover:bg-[#334155]/40 transition-colors">
                       <td className="px-6 py-4 font-medium text-white flex items-center gap-3">
-                        {prof.avatar_url ? (
+                        {resolveAvatarUrl(prof.avatar_url) ? (
                           <img
-                            src={prof.avatar_url}
+                            // Original: src={prof.avatar_url} (podía disparar solicitudes directas a Producción en localhost)
+                            src={resolveAvatarUrl(prof.avatar_url)}
                             alt={prof.full_name}
                             className="w-8 h-8 rounded-full border border-[#FDDE12]/40 object-cover flex-shrink-0"
                           />
@@ -1011,9 +1018,10 @@ export default function UsersAdminPage() {
                   Fotografía de Perfil
                 </label>
                 <div className="flex items-center gap-4 p-3 bg-[#0F172A] border border-[#334155] rounded-xl">
-                  {editingProfile.avatar_url ? (
+                  {resolveAvatarUrl(editingProfile.avatar_url) ? (
                     <img
-                      src={editingProfile.avatar_url}
+                      // Original: src={editingProfile.avatar_url} (podía disparar solicitudes directas a Producción en localhost)
+                      src={resolveAvatarUrl(editingProfile.avatar_url)}
                       alt={editingProfile.full_name}
                       className="w-14 h-14 rounded-full border-2 border-[#FDDE12]/50 object-cover flex-shrink-0 shadow-md"
                     />

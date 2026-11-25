@@ -1,5 +1,65 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+
+const VALID_ROLES = [
+  'SUPERADMIN',
+  'ADMIN',
+  'SUPERVISOR',
+  'OPERATOR',
+  'DRIVER',
+  'CLIENT_USER',
+] as const;
+
+type ValidUserRole = (typeof VALID_ROLES)[number];
+
+function isValidUserRole(role: unknown): role is ValidUserRole {
+  return typeof role === 'string' && (VALID_ROLES as readonly string[]).includes(role);
+}
+
+interface ProfileRecord {
+  role: string | null;
+  must_change_password?: boolean | null;
+}
+
+function isMissingColumnError(
+  err: unknown,
+  tableName = 'profiles',
+  columnName = 'must_change_password'
+): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const pgErr = err as { code?: string; message?: string; details?: string; hint?: string };
+
+  const code = String(pgErr.code || '').trim().toUpperCase();
+  const message = String(pgErr.message || '').toLowerCase();
+  const details = String(pgErr.details || '').toLowerCase();
+  const hint = String(pgErr.hint || '').toLowerCase();
+  const fullText = `${message} ${details} ${hint}`;
+
+  if (code === 'PGRST116' || code === '42501' || code === 'PGRST301') {
+    return false;
+  }
+
+  const targetCol = columnName.toLowerCase();
+  const targetTable = tableName.toLowerCase();
+
+  if (!fullText.includes(targetCol) || !fullText.includes(targetTable)) {
+    return false;
+  }
+
+  if (code === '42703' || code === 'PGRST200' || code === 'PGRST204') {
+    return true;
+  }
+
+  const hasColumnDescriptor = fullText.includes('column') || fullText.includes('columna');
+  const hasAbsenceDescriptor =
+    fullText.includes('does not exist') ||
+    fullText.includes('not found') ||
+    fullText.includes('no existe') ||
+    fullText.includes('schema cache');
+
+  return hasColumnDescriptor && hasAbsenceDescriptor;
+}
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({
@@ -8,7 +68,11 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co';
+  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co'; (sin validación de entorno en middleware)
+  const supabaseUrl = assertSafeSupabaseUrl(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co',
+    'middleware'
+  );
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
@@ -17,11 +81,13 @@ export async function middleware(request: NextRequest) {
         return request.cookies.getAll();
       },
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
-        cookiesToSet.forEach(({ name, value, options }) => {
+        cookiesToSet.forEach(({ name, value }) => {
           request.cookies.set(name, value);
-          response = NextResponse.next({
-            request,
-          });
+        });
+        response = NextResponse.next({
+          request,
+        });
+        cookiesToSet.forEach(({ name, value, options }) => {
           response.cookies.set(name, value, options);
         });
       },
@@ -64,58 +130,95 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // Determine user's authoritative role from public.profiles
-  let role = 'CLIENT_USER';
+  // Determinar rol autoritativo y flags de seguridad desde public.profiles
+  let role: ValidUserRole | null = null;
+  let mustChangePassword = false;
   if (user) {
-    const { data: profile } = await supabase
+    let profileData: ProfileRecord | null = null;
+
+    const { data: profile, error: profileErr } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, must_change_password')
       .eq('id', user.id)
       .single();
 
-    if (profile?.role) {
-      role = profile.role;
-    } else {
-      // Fallback: metadata can ONLY supply non-privileged roles. SUPERADMIN/ADMIN require profiles.role.
-      const metaRole = user.user_metadata?.role;
-      if (metaRole && ['OPERATOR', 'DRIVER', 'CLIENT_USER'].includes(metaRole)) {
-        role = metaRole;
+    if (profileErr) {
+      if (isMissingColumnError(profileErr, 'profiles', 'must_change_password')) {
+        // Fallback temporal: la columna must_change_password no existe en el esquema remoto.
+        // Consultar únicamente 'role'. mustChangePassword se mantiene false de forma provisional.
+        const { data: fallbackProfile, error: fallbackErr } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .single();
+
+        if (fallbackErr || !fallbackProfile) {
+          if (pathname === '/login') return response;
+          const redirectUrl = new URL('/login', request.url);
+          redirectUrl.searchParams.set('error', 'profile_unavailable');
+          return NextResponse.redirect(redirectUrl);
+        }
+        profileData = {
+          role: fallbackProfile.role,
+          must_change_password: false,
+        };
       } else {
-        role = 'CLIENT_USER';
+        // Fail-closed ante cualquier otro error (RLS, red, perfil inexistente PGRST116, etc.)
+        if (pathname === '/login') return response;
+        const redirectUrl = new URL('/login', request.url);
+        redirectUrl.searchParams.set('error', 'profile_unavailable');
+        return NextResponse.redirect(redirectUrl);
       }
+    } else {
+      profileData = profile;
     }
+
+    if (!profileData) {
+      if (pathname === '/login') {
+        return response;
+      }
+      const redirectUrl = new URL('/login', request.url);
+      redirectUrl.searchParams.set('error', 'profile_unavailable');
+      return NextResponse.redirect(redirectUrl);
+    }
+
+    // Validación estricta sin casting: NUNCA asignar rol por defecto ante roles nulos o inválidos
+    if (!isValidUserRole(profileData.role)) {
+      if (pathname === '/login') return response;
+      const redirectUrl = new URL('/login', request.url);
+      redirectUrl.searchParams.set('error', 'unauthorized_role');
+      return NextResponse.redirect(redirectUrl);
+    }
+
+    role = profileData.role;
+    mustChangePassword = Boolean(profileData.must_change_password);
   }
 
-  // Check feature flag: COMPANY_PORTAL_ENABLED (Default: false)
-  let companyPortalEnabled = false;
-  try {
-    const { data: portalSetting } = await supabase
-      .from('user_permissions')
-      .select('permission_key')
-      .like('permission_key', 'COMPANY_PORTAL_CFG:%')
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (portalSetting && portalSetting.length > 0) {
-      companyPortalEnabled = portalSetting[0].permission_key.replace('COMPANY_PORTAL_CFG:', '') === 'true';
-    }
-  } catch (err) {
-    console.warn('Middleware error fetching COMPANY_PORTAL_CFG:', err);
-  }
-
-  const getHomeRoute = (r: string): string => {
+  const getHomeRoute = (r: ValidUserRole): string => {
     if (['SUPERADMIN', 'ADMIN'].includes(r)) return '/admin';
     if (['SUPERVISOR', 'OPERATOR'].includes(r)) return '/operations';
     if (r === 'DRIVER') return '/driver';
-    if (r === 'CLIENT_USER') {
-      return companyPortalEnabled ? '/company/account' : '/login?reason=portal_disabled';
-    }
+    if (r === 'CLIENT_USER') return '/company/account';
     return '/login';
   };
 
-  // 2. Authenticated users trying to access login page
+  // 2. Interceptación obligatoria para sesiones con cambio de contraseña pendiente
+  if (user && mustChangePassword) {
+    if (pathname === '/force-password-change') {
+      return response;
+    }
+    return NextResponse.redirect(new URL('/force-password-change', request.url));
+  }
+
+  // 3. Usuarios autenticados sin cambio obligatorio que intenten acceder a /force-password-change
+  if (user && !mustChangePassword && pathname === '/force-password-change') {
+    const homeRoute = role ? getHomeRoute(role) : '/login';
+    return NextResponse.redirect(new URL(homeRoute, request.url));
+  }
+
+  // 4. Authenticated users trying to access login page
   if (user && pathname === '/login') {
-    const homeRoute = getHomeRoute(role);
+    const homeRoute = role ? getHomeRoute(role) : '/login';
     if (homeRoute.startsWith('/login')) {
       return response;
     }
@@ -124,23 +227,46 @@ export async function middleware(request: NextRequest) {
 
   // 3. Protection for Corporate Portal Routes (/company/*)
   if (pathname.startsWith('/company')) {
-    if (!companyPortalEnabled) {
-      // Feature flag is OFF: Block access for external corporate portal
-      const target = getHomeRoute(role);
-      return NextResponse.redirect(new URL(target, request.url));
-    }
-
-    if (role !== 'CLIENT_USER' && !['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(role)) {
-      const target = getHomeRoute(role);
+    if (!role || role !== 'CLIENT_USER') {
+      const target = role ? getHomeRoute(role) : '/login';
       return NextResponse.redirect(new URL(target, request.url));
     }
   }
 
   // 4. RBAC Protection on Admin/Operational Routes
   if (user && (pathname.startsWith('/admin') || pathname.startsWith('/operations') || pathname.startsWith('/clients') || pathname.startsWith('/tickets') || pathname.startsWith('/drivers') || pathname.startsWith('/driver') || pathname.startsWith('/reports'))) {
+    if (!role) {
+      return NextResponse.redirect(new URL('/login?error=unauthorized_role', request.url));
+    }
     if (pathname.startsWith('/reports') && !['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(role)) {
       const target = getHomeRoute(role);
       return NextResponse.redirect(new URL(target, request.url));
+    }
+
+    // ADM-02 & Security: /admin/settings is STRICTLY reserved for SUPERADMIN (Soporte)
+    if (pathname.startsWith('/admin/settings') && role !== 'SUPERADMIN') {
+      const target = getHomeRoute(role);
+      return NextResponse.redirect(new URL(target, request.url));
+    }
+
+    // ADM-02 & Security: /admin/backups is strictly for SUPERADMIN or ADMIN (if ALLOW_ADMIN_BACKUP = true)
+    if (pathname.startsWith('/admin/backups')) {
+      if (role === 'SUPERADMIN') {
+        // Allowed
+      } else if (role === 'ADMIN') {
+        const { data: setting } = await supabase
+          .from('system_settings')
+          .select('value')
+          .eq('key', 'ALLOW_ADMIN_BACKUP')
+          .maybeSingle();
+
+        if (setting?.value !== 'true') {
+          return NextResponse.redirect(new URL('/admin', request.url));
+        }
+      } else {
+        const target = getHomeRoute(role);
+        return NextResponse.redirect(new URL(target, request.url));
+      }
     }
 
     if (pathname.startsWith('/admin/permissions') && !['SUPERADMIN', 'ADMIN'].includes(role)) {
@@ -158,7 +284,12 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(new URL(target, request.url));
     }
 
-    if ((pathname.startsWith('/operations') || pathname.startsWith('/clients') || pathname.startsWith('/drivers')) && !['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(role)) {
+    if ((pathname.startsWith('/operations') || pathname.startsWith('/clients')) && !['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(role)) {
+      const target = getHomeRoute(role);
+      return NextResponse.redirect(new URL(target, request.url));
+    }
+
+    if (pathname.startsWith('/drivers') && !['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(role)) {
       const target = getHomeRoute(role);
       return NextResponse.redirect(new URL(target, request.url));
     }

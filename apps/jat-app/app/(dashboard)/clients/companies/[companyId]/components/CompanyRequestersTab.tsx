@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { CustomerWithCompany, normalizePhone, setPrimaryContact, createCustomer, updateCustomer } from '@/lib/services/customers';
+import { formatClientPermissionError } from '@/lib/permissions/clients';
 import { 
   Users, 
   UserPlus, 
@@ -24,6 +25,7 @@ interface CompanyRequestersTabProps {
   companyName: string;
   requesters: CustomerWithCompany[];
   loading: boolean;
+  canManage?: boolean;
   onRefresh: () => void;
 }
 
@@ -32,6 +34,7 @@ export default function CompanyRequestersTab({
   companyName,
   requesters,
   loading,
+  canManage = false,
   onRefresh,
 }: CompanyRequestersTabProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -154,8 +157,7 @@ export default function CompanyRequestersTab({
       setSuccessMsg(`"${c.full_name}" ha sido designado como Contacto Principal de ${companyName}.`);
       onRefresh();
     } catch (err: unknown) {
-      const error = err as Error;
-      setErrorMsg(error.message || 'Error al designar el contacto principal');
+      setErrorMsg(formatClientPermissionError(err, 'Error al designar el contacto principal'));
     }
   };
 
@@ -198,13 +200,15 @@ export default function CompanyRequestersTab({
           </p>
         </div>
 
-        <button
-          onClick={handleOpenCreateModal}
-          className="px-3.5 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-95 flex-shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>+ Registrar Solicitante</span>
-        </button>
+        {canManage && (
+          <button
+            onClick={handleOpenCreateModal}
+            className="px-3.5 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-95 flex-shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>+ Registrar Solicitante</span>
+          </button>
+        )}
       </div>
 
       {/* Requesters Table */}
@@ -340,26 +344,30 @@ export default function CompanyRequestersTab({
 
                     {/* Acciones */}
                     <td className="py-3.5 px-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        {!c.is_primary_contact && (
-                          <button
-                            onClick={() => handleSetPrimaryContact(c)}
-                            title="Designar como Contacto Principal de la Empresa"
-                            className="px-2 py-1 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-400 rounded-lg transition-colors font-medium text-[10px] flex items-center gap-1"
-                          >
-                            <Star className="w-3 h-3" />
-                            <span>Hacer Principal</span>
-                          </button>
-                        )}
+                      {canManage ? (
+                        <div className="flex items-center justify-end gap-2">
+                          {!c.is_primary_contact && (
+                            <button
+                              onClick={() => handleSetPrimaryContact(c)}
+                              title="Designar como Contacto Principal de la Empresa"
+                              className="px-2 py-1 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-400 rounded-lg transition-colors font-medium text-[10px] flex items-center gap-1"
+                            >
+                              <Star className="w-3 h-3" />
+                              <span>Hacer Principal</span>
+                            </button>
+                          )}
 
-                        <button
-                          onClick={() => handleOpenEditModal(c)}
-                          title="Editar solicitante"
-                          className="p-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg transition-colors"
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                          <button
+                            onClick={() => handleOpenEditModal(c)}
+                            title="Editar solicitante"
+                            className="p-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg transition-colors"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 italic">Solo lectura</span>
+                      )}
                     </td>
                   </tr>
                 );

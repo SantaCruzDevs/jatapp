@@ -2,6 +2,142 @@ import { createClient } from '@/lib/supabase/client';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import { DriverSettlement, DriverSettlementItem, Ride, PaymentMethod } from '@/types/database.types';
 
+export type SettlementPaymentStatus =
+  | 'pending_payment'
+  | 'paid'
+  | 'pending_rendition'
+  | 'rendition_received'
+  | 'not_applicable';
+
+export interface IdempotencyRecord {
+  fingerprint: string;
+  key: string;
+}
+
+export function generateSettlementIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+}
+
+export function resolveStableIdempotencyKey(
+  current: IdempotencyRecord | null,
+  fingerprint: string,
+  generator: () => string = generateSettlementIdempotencyKey
+): IdempotencyRecord {
+  if (current && current.fingerprint === fingerprint) {
+    return current;
+  }
+  return { fingerprint, key: generator() };
+}
+
+export function buildSettlementCreateFingerprint(params: {
+  action: 'create_draft' | 'create_closed' | 'create_and_pay';
+  driver_id: string;
+  cutoff_at: string;
+  ride_ids: string[];
+  gross_amount: number;
+  driver_base_share: number;
+  cash_collected: number;
+  qr_collected: number;
+  ticket_collected: number;
+  bonus_amount: number;
+  final_net_balance: number;
+  result_type: 'motojat_paga' | 'motoquero_rinde' | 'conciliado';
+}): string {
+  const sortedRides = [...params.ride_ids].sort().join(',');
+  return [
+    params.action,
+    params.driver_id,
+    params.cutoff_at,
+    sortedRides,
+    Number(params.gross_amount).toFixed(2),
+    Number(params.driver_base_share).toFixed(2),
+    Number(params.cash_collected).toFixed(2),
+    Number(params.qr_collected).toFixed(2),
+    Number(params.ticket_collected).toFixed(2),
+    Number(params.bonus_amount).toFixed(2),
+    Number(params.final_net_balance).toFixed(2),
+    params.result_type,
+  ].join('|');
+}
+
+export function buildRenditionConfirmFingerprint(params: {
+  settlement_id: string;
+  received_amount: number;
+  rendition_reference: string;
+}): string {
+  return [
+    'confirm_rendition',
+    params.settlement_id,
+    Number(params.received_amount).toFixed(2),
+    params.rendition_reference.trim(),
+  ].join('|');
+}
+
+export function buildVoidSettlementFingerprint(params: {
+  settlement_id: string;
+  void_reason: string;
+}): string {
+  return ['void_settlement', params.settlement_id, params.void_reason.trim()].join('|');
+}
+
+export function validateRenditionInput(
+  expectedAmount: number,
+  rawReceivedAmount: string,
+  rawReference: string
+): { valid: boolean; receivedAmount: number; reference: string; error: string | null } {
+  const expected = Number(Math.abs(expectedAmount).toFixed(2));
+  const parsed = parseFloat(rawReceivedAmount);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      valid: false,
+      receivedAmount: 0,
+      reference: rawReference.trim(),
+      error: 'Ingrese un importe recibido válido mayor a cero.',
+    };
+  }
+  const received = Number(parsed.toFixed(2));
+  if (received !== expected) {
+    return {
+      valid: false,
+      receivedAmount: received,
+      reference: rawReference.trim(),
+      error: `El importe recibido (Bs. ${received.toFixed(2)}) debe coincidir exactamente con el saldo exigible (Bs. ${expected.toFixed(2)}).`,
+    };
+  }
+  const ref = rawReference.trim();
+  if (ref.length < 3) {
+    return {
+      valid: false,
+      receivedAmount: received,
+      reference: ref,
+      error: 'La referencia de cobro es obligatoria (mínimo 3 caracteres).',
+    };
+  }
+  return { valid: true, receivedAmount: received, reference: ref, error: null };
+}
+
+export function formatSettlementPaymentStatus(
+  paymentStatus?: string | null,
+  resultType?: string | null
+): { label: string; tone: 'emerald' | 'amber' | 'rose' | 'sky' } {
+  if (paymentStatus === 'paid') {
+    return { label: 'Pagado', tone: 'emerald' };
+  }
+  if (paymentStatus === 'pending_rendition') {
+    return { label: 'Rendición pendiente', tone: 'rose' };
+  }
+  if (paymentStatus === 'rendition_received') {
+    return { label: 'Rendición recibida', tone: 'emerald' };
+  }
+  if (paymentStatus === 'not_applicable' || resultType === 'conciliado') {
+    return { label: 'No aplica / Conciliado', tone: 'sky' };
+  }
+  return { label: 'Pendiente de pago', tone: 'amber' };
+}
+
 export interface DriverCashSummary {
   driver_id: string;
   period_start: string;
@@ -52,6 +188,106 @@ export interface DriverSettlementWithDetails extends DriverSettlement {
   } | null;
 }
 
+export function canManageDriverSettlements(role?: string | null): boolean {
+  return ['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes((role || '').toUpperCase());
+}
+
+export function formatDriverPortalSettlementBadge(
+  st: Pick<DriverSettlement, 'status' | 'settlement_status' | 'payment_status' | 'result_type'>
+): { label: string; classes: string } {
+  const stStatus = st.settlement_status || st.status;
+  const payStatus = st.payment_status || 'pending_payment';
+
+  if (stStatus === 'voided') {
+    return {
+      label: 'Anulado',
+      classes: 'bg-rose-500/10 text-rose-400 border border-rose-500/30',
+    };
+  }
+  if (stStatus === 'draft') {
+    return {
+      label: 'Borrador',
+      classes: 'bg-sky-500/10 text-sky-400 border border-sky-500/30',
+    };
+  }
+  if (payStatus === 'not_applicable' || st.result_type === 'conciliado') {
+    return {
+      label: 'Conciliado',
+      classes: 'bg-sky-500/10 text-sky-400 border border-sky-500/30',
+    };
+  }
+  if (payStatus === 'paid') {
+    return {
+      label: 'Pagado',
+      classes: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30',
+    };
+  }
+  if (payStatus === 'rendition_received') {
+    return {
+      label: 'Rendición recibida',
+      classes: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30',
+    };
+  }
+  if (payStatus === 'pending_rendition') {
+    return {
+      label: 'Rendición pendiente',
+      classes: 'bg-rose-500/10 text-rose-400 border border-rose-500/30',
+    };
+  }
+  return {
+    label: 'Pendiente de pago',
+    classes: 'bg-amber-500/10 text-amber-400 border border-amber-500/30',
+  };
+}
+
+export function computePreSettlementTotals(
+  rides: Array<Pick<Ride, 'total_fare' | 'payment_method'>>,
+  driverCommissionPct: number = 80.00
+): {
+  gross_amount: number;
+  driver_base_share: number;
+  central_commission_amount: number;
+  cash_collected: number;
+  qr_collected: number;
+  ticket_collected: number;
+  gross_net_balance: number;
+} {
+  let gross = 0;
+  let driverBaseShare = 0;
+  let cash = 0;
+  let qr = 0;
+  let ticket = 0;
+
+  rides.forEach((r) => {
+    const fare = Number(r.total_fare || 0);
+    gross += fare;
+    driverBaseShare += Number((fare * (driverCommissionPct / 100)).toFixed(2));
+    const pm = r.payment_method as PaymentMethod;
+    if (pm === 'Efectivo') cash += fare;
+    else if (pm === 'QR') qr += fare;
+    else if (pm === 'Ticket') ticket += fare;
+    else cash += fare;
+  });
+
+  const grossRounded = Number(gross.toFixed(2));
+  const driverBaseRounded = Number(driverBaseShare.toFixed(2));
+  const centralCommissionAmount = Number((grossRounded - driverBaseRounded).toFixed(2));
+  const cashRounded = Number(cash.toFixed(2));
+  const qrRounded = Number(qr.toFixed(2));
+  const ticketRounded = Number(ticket.toFixed(2));
+  const grossNetBalance = Number((driverBaseRounded - cashRounded - qrRounded).toFixed(2));
+
+  return {
+    gross_amount: grossRounded,
+    driver_base_share: driverBaseRounded,
+    central_commission_amount: centralCommissionAmount,
+    cash_collected: cashRounded,
+    qr_collected: qrRounded,
+    ticket_collected: ticketRounded,
+    gross_net_balance: grossNetBalance,
+  };
+}
+
 /**
  * Computes pre-settlement candidate summary for a driver up to cutoff_at.
  * Filtering condition: status = 'completed' AND is_settled = false AND created_at <= cutoff_at.
@@ -79,37 +315,20 @@ export async function getDriverPreSettlementCandidateSummary(
   }
 
   const rides = (ridesData || []) as Ride[];
-  let gross = 0;
-  let cash = 0;
-  let qr = 0;
-  let ticket = 0;
-
-  rides.forEach((r) => {
-    const fare = Number(r.total_fare || 0);
-    gross += fare;
-    const pm = r.payment_method as PaymentMethod;
-    if (pm === 'Efectivo') cash += fare;
-    else if (pm === 'QR') qr += fare;
-    else if (pm === 'Ticket') ticket += fare;
-    else cash += fare;
-  });
-
-  const driverBaseShare = Number((gross * (driverCommissionPct / 100)).toFixed(2));
-  const centralCommissionAmount = Number((gross - driverBaseShare).toFixed(2));
-  const grossNetBalance = Number((driverBaseShare - cash - qr).toFixed(2));
+  const totals = computePreSettlementTotals(rides, driverCommissionPct);
 
   const summary: PreSettlementCandidateSummary = {
     driver_id: driverId,
     cutoff_at: cutoffIso,
     total_rides: rides.length,
-    gross_amount: Number(gross.toFixed(2)),
+    gross_amount: totals.gross_amount,
     driver_commission_pct: driverCommissionPct,
-    driver_base_share: driverBaseShare,
-    central_commission_amount: centralCommissionAmount,
-    cash_collected: Number(cash.toFixed(2)),
-    qr_collected: Number(qr.toFixed(2)),
-    ticket_collected: Number(ticket.toFixed(2)),
-    gross_net_balance: grossNetBalance,
+    driver_base_share: totals.driver_base_share,
+    central_commission_amount: totals.central_commission_amount,
+    cash_collected: totals.cash_collected,
+    qr_collected: totals.qr_collected,
+    ticket_collected: totals.ticket_collected,
+    gross_net_balance: totals.gross_net_balance,
     rides,
   };
 
@@ -129,7 +348,11 @@ export async function createDriverSettlementAtomic(params: {
   discount_amount?: number;
   discount_reason?: string;
   status?: 'draft' | 'closed';
+  idempotency_key: string;
 }): Promise<{ settlementId: string | null; error: Error | null }> {
+  if (!params.idempotency_key?.trim()) {
+    return { settlementId: null, error: new Error('La clave de idempotencia es obligatoria.') };
+  }
   const supabase = createClient();
 
   const { data, error } = await supabase.rpc('create_driver_settlement_atomic', {
@@ -140,6 +363,7 @@ export async function createDriverSettlementAtomic(params: {
     p_discount_amount: params.discount_amount ?? 0.00,
     p_discount_reason: params.discount_reason ?? null,
     p_status: params.status ?? 'closed',
+    p_idempotency_key: params.idempotency_key.trim(),
   });
 
   if (error) {
@@ -152,7 +376,7 @@ export async function createDriverSettlementAtomic(params: {
 
 /**
  * Creates and pays a driver settlement atomically in a single operation using RPC create_and_pay_driver_settlement_atomic.
- * Sets settlement_status = 'closed' AND payment_status = 'paid' atomically.
+ * Only valid for motojat_paga; sets settlement_status = 'closed' AND payment_status = 'paid' atomically.
  */
 export async function createAndPayDriverSettlementAtomic(params: {
   driver_id: string;
@@ -161,7 +385,11 @@ export async function createAndPayDriverSettlementAtomic(params: {
   bonus_amount?: number;
   discount_amount?: number;
   discount_reason?: string;
+  idempotency_key: string;
 }): Promise<{ settlementId: string | null; error: Error | null }> {
+  if (!params.idempotency_key?.trim()) {
+    return { settlementId: null, error: new Error('La clave de idempotencia es obligatoria.') };
+  }
   const supabase = createClient();
 
   const { data, error } = await supabase.rpc('create_and_pay_driver_settlement_atomic', {
@@ -171,6 +399,7 @@ export async function createAndPayDriverSettlementAtomic(params: {
     p_bonus_amount: params.bonus_amount ?? 0.00,
     p_discount_amount: params.discount_amount ?? 0.00,
     p_discount_reason: params.discount_reason ?? null,
+    p_idempotency_key: params.idempotency_key.trim(),
   });
 
   if (error) {
@@ -222,33 +451,74 @@ export async function markSettlementAsPaidAtomic(
 }
 
 /**
- * Annulls an unpaid settlement and releases locked rides using void_driver_settlement_atomic.
+ * Registers driver cash rendition receipt atomically using confirm_driver_rendition_atomic.
  */
-export async function voidDriverSettlementAtomic(
-  settlementId: string
-): Promise<{ error: Error | null }> {
+export async function confirmDriverRenditionAtomic(params: {
+  settlement_id: string;
+  received_amount: number;
+  rendition_reference: string;
+  idempotency_key: string;
+}): Promise<{ settlementId: string | null; error: Error | null }> {
+  if (!params.idempotency_key?.trim()) {
+    return { settlementId: null, error: new Error('La clave de idempotencia es obligatoria.') };
+  }
   const supabase = createClient();
 
-  const { error } = await supabase.rpc('void_driver_settlement_atomic', {
+  const { data, error } = await supabase.rpc('confirm_driver_rendition_atomic', {
+    p_settlement_id: params.settlement_id,
+    p_received_amount: Number(params.received_amount.toFixed(2)),
+    p_rendition_reference: params.rendition_reference.trim(),
+    p_idempotency_key: params.idempotency_key.trim(),
+  });
+
+  if (error) {
+    console.error('Error confirming driver rendition atomically:', error);
+    return { settlementId: null, error: new Error(error.message) };
+  }
+
+  return { settlementId: data as string, error: null };
+}
+
+/**
+ * Annulls an unpaid/unrendered settlement and releases locked rides using void_driver_settlement_atomic.
+ */
+export async function voidDriverSettlementAtomic(
+  settlementId: string,
+  voidReason: string,
+  idempotencyKey: string
+): Promise<{ settlementId: string | null; error: Error | null }> {
+  if (!voidReason?.trim() || voidReason.trim().length < 3) {
+    return { settlementId: null, error: new Error('El motivo de anulación es obligatorio (mínimo 3 caracteres).') };
+  }
+  if (!idempotencyKey?.trim()) {
+    return { settlementId: null, error: new Error('La clave de idempotencia es obligatoria.') };
+  }
+  const supabase = createClient();
+
+  const { data, error } = await supabase.rpc('void_driver_settlement_atomic', {
     p_settlement_id: settlementId,
+    p_void_reason: voidReason.trim(),
+    p_idempotency_key: idempotencyKey.trim(),
   });
 
   if (error) {
     console.error('Error voiding driver settlement:', error);
-    return { error: new Error(error.message) };
+    return { settlementId: null, error: new Error(error.message) };
   }
 
-  return { error: null };
+  return { settlementId: (data as string) ?? settlementId, error: null };
 }
 
 /**
  * Legacy summary calculator retained for backward compatibility.
+ * Allows filtering only unliquidated rides (onlyPending = true) for current pending balance.
  */
 export async function getDriverCashSummary(
   driverId: string,
   periodFilter: string = 'month',
   startDate?: string,
-  endDate?: string
+  endDate?: string,
+  onlyPending: boolean = false
 ): Promise<{ summary: DriverCashSummary | null; error: Error | null }> {
   const supabase = createClient();
 
@@ -264,10 +534,17 @@ export async function getDriverCashSummary(
       endIso = endD.toISOString();
     }
   } else if (periodFilter === 'today') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    startIso = start.toISOString();
-    endIso = end.toISOString();
+    try {
+      // Bolivia Timezone (America/La_Paz, UTC-4)
+      const boliviaDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(now);
+      startIso = new Date(`${boliviaDateStr}T00:00:00.000-04:00`).toISOString();
+      endIso = new Date(`${boliviaDateStr}T23:59:59.999-04:00`).toISOString();
+    } catch {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      startIso = start.toISOString();
+      endIso = end.toISOString();
+    }
   } else if (periodFilter === 'week') {
     const { startOfWeek, endOfWeek } = getJatOperationalWeek(now);
     startIso = startOfWeek.toISOString();
@@ -305,6 +582,10 @@ export async function getDriverCashSummary(
     .eq('driver_id', driverId)
     .eq('status', 'completed')
     .order('created_at', { ascending: false });
+
+  if (onlyPending) {
+    query = query.eq('is_settled', false);
+  }
 
   if (startIso) query = query.gte('created_at', startIso);
   if (endIso) query = query.lte('created_at', endIso);
@@ -516,17 +797,29 @@ export async function getSettlementItemsBySettlementId(
 ): Promise<{ data: DriverSettlementItem[] | null; error: Error | null }> {
   const supabase = createClient();
 
+  // Primary attempt: include ride details
   const { data, error } = await supabase
     .from('driver_settlement_items')
-    .select('*')
+    .select('*, ride:rides(ride_code, requester_company, requester_person, pickup_address, destination_address)')
     .eq('settlement_id', settlementId)
     .order('created_at', { ascending: true });
 
   if (error) {
-    console.error('Error fetching settlement items:', error);
-    return { data: null, error: new Error(error.message) };
+    // Fallback attempt: query items directly without foreign relation
+    const fallback = await supabase
+      .from('driver_settlement_items')
+      .select('*')
+      .eq('settlement_id', settlementId)
+      .order('created_at', { ascending: true });
+
+    if (fallback.error) {
+      console.error('Error fetching settlement items:', fallback.error);
+      return { data: null, error: new Error(fallback.error.message) };
+    }
+
+    return { data: fallback.data as unknown as DriverSettlementItem[], error: null };
   }
 
-  return { data: data as DriverSettlementItem[], error: null };
+  return { data: data as unknown as DriverSettlementItem[], error: null };
 }
 

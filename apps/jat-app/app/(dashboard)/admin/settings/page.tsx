@@ -18,7 +18,8 @@ import {
   Building2,
   ToggleLeft,
   ToggleRight,
-  HelpCircle
+  HelpCircle,
+  HardDrive
 } from 'lucide-react';
 
 export default function SettingsAdminPage() {
@@ -27,6 +28,7 @@ export default function SettingsAdminPage() {
   const [ticketFormat, setTicketFormat] = useState<TicketFormat>('detailed');
   const [companyPortalEnabled, setCompanyPortalEnabled] = useState<boolean>(false);
   const [preSettlementsEnabled, setPreSettlementsEnabled] = useState<boolean>(false);
+  const [allowAdminBackup, setAllowAdminBackup] = useState<boolean>(false);
   const [loadingSetting, setLoadingSetting] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -35,6 +37,9 @@ export default function SettingsAdminPage() {
   // Modal State for Confirmation
   const [showPortalConfirmModal, setShowPortalConfirmModal] = useState<boolean>(false);
   const [pendingPortalState, setPendingPortalState] = useState<boolean | null>(null);
+
+  const [showBackupConfirmModal, setShowBackupConfirmModal] = useState<boolean>(false);
+  const [pendingBackupState, setPendingBackupState] = useState<boolean | null>(null);
 
   // 1. Load active user role
   useEffect(() => {
@@ -70,6 +75,7 @@ export default function SettingsAdminPage() {
         setTicketFormat(settings.ticketFormat);
         setCompanyPortalEnabled(settings.companyPortalEnabled);
         setPreSettlementsEnabled(settings.preSettlementsEnabled);
+        setAllowAdminBackup(settings.allowAdminBackup);
       } catch (e) {
         console.error('Error loading settings:', e);
       } finally {
@@ -140,6 +146,41 @@ export default function SettingsAdminPage() {
     }
   };
 
+  const handleToggleBackupClick = (nextState: boolean) => {
+    if (nextState === allowAdminBackup) return;
+    setPendingBackupState(nextState);
+    setShowBackupConfirmModal(true);
+  };
+
+  const confirmBackupToggle = async () => {
+    if (pendingBackupState === null) return;
+    const targetVal = pendingBackupState;
+    setShowBackupConfirmModal(false);
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const res = await saveSystemSettings({ allowAdminBackup: targetVal });
+      if (res.success) {
+        setAllowAdminBackup(targetVal);
+        setSuccessMsg(
+          targetVal
+            ? 'Acceso de ADMIN a Backups y Exportaciones ACTIVADO exitosamente.'
+            : 'Acceso de ADMIN a Backups y Exportaciones DESACTIVADO exitosamente.'
+        );
+      } else {
+        setErrorMsg(res.error || 'Error al actualizar el permiso de backups para Administradores.');
+      }
+    } catch (err: unknown) {
+      const error = err as Error;
+      setErrorMsg(error.message || 'Error al cambiar acceso a backups.');
+    } finally {
+      setSaving(false);
+      setPendingBackupState(null);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -150,6 +191,7 @@ export default function SettingsAdminPage() {
       const res = await saveSystemSettings({
         ticketFormat,
         companyPortalEnabled,
+        allowAdminBackup,
       });
       if (res.success) {
         setSuccessMsg('Configuración guardada exitosamente.');
@@ -192,7 +234,7 @@ export default function SettingsAdminPage() {
             <ShieldAlert className="w-12 h-12 mx-auto text-rose-400" />
             <h2 className="text-base font-bold font-heading">Acceso Restringido a Soporte</h2>
             <p className="text-xs text-slate-300">
-              Esta sección de configuración global está reservada únicamente para el rol de <strong>Soporte</strong>.
+              Esta sección de configuración global está reservada únicamente para el rol de <strong>Soporte (SUPERADMIN)</strong>.
             </p>
           </div>
         </main>
@@ -207,7 +249,7 @@ export default function SettingsAdminPage() {
         subtitle="Gestión autoritativa de formatos y parámetros de la plataforma MotoJAT"
       />
 
-      <main className="p-8 max-w-3xl space-y-6">
+      <main className="p-4 sm:p-8 max-w-3xl space-y-6">
         {/* Banner Alert Messages */}
         {errorMsg && (
           <div className="p-4 bg-rose-950/80 border border-rose-800 text-rose-200 rounded-xl text-xs flex items-center justify-between shadow-lg">
@@ -233,7 +275,7 @@ export default function SettingsAdminPage() {
           </div>
         )}
 
-        {/* Feature Flag Card: Portal para Empresas */}
+        {/* Feature Flag Card 1: Portal para Empresas */}
         <div className="bg-[#1E293B] border border-[#334155] rounded-2xl shadow-lg overflow-hidden">
           <div className="p-6 border-b border-[#334155] flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -295,7 +337,7 @@ export default function SettingsAdminPage() {
           </div>
         </div>
 
-        {/* Feature Flag Card: Pre-liquidaciones Habilitadas */}
+        {/* Feature Flag Card 2: Pre-liquidaciones Habilitadas */}
         <div className="bg-[#1E293B] border border-[#334155] rounded-2xl shadow-lg overflow-hidden">
           <div className="p-6 border-b border-[#334155] flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -351,6 +393,71 @@ export default function SettingsAdminPage() {
             <p className="text-xs text-slate-300 leading-relaxed">
               <strong>Modo Activado:</strong> Permite cerrar la liquidación en estado de pago pendiente (<code>CLOSED + PENDING</code>) y registrar el pago manualmente en una etapa posterior.
             </p>
+          </div>
+        </div>
+
+        {/* Feature Flag Card 3: Permitir acceso de ADMIN a Backup y Exportaciones (ADM-02) */}
+        <div className="bg-[#1E293B] border border-[#334155] rounded-2xl shadow-lg overflow-hidden">
+          <div className="p-6 border-b border-[#334155] flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 rounded-xl">
+                <HardDrive className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold font-heading text-white flex items-center gap-2">
+                  <span>Permitir acceso de ADMIN a Backup y Exportaciones</span>
+                  <span className={`text-[10px] uppercase font-bold px-2.5 py-0.5 rounded-full border ${
+                    allowAdminBackup
+                      ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                      : 'bg-slate-700/50 text-slate-400 border-slate-600'
+                  }`}>
+                    {allowAdminBackup ? 'Activado' : 'Desactivado'}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-400">Control de acceso exclusivo y auditoría de respaldos técnicos y exportaciones de gestión</p>
+              </div>
+            </div>
+
+            {/* Switch Toggle */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleToggleBackupClick(!allowAdminBackup)}
+                disabled={saving}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl border font-bold text-xs transition-all disabled:opacity-50 ${
+                  allowAdminBackup
+                    ? 'bg-cyan-600/20 border-cyan-500 text-cyan-300 hover:bg-cyan-600/30'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-750'
+                }`}
+              >
+                {allowAdminBackup ? (
+                  <>
+                    <ToggleRight className="w-5 h-5 text-cyan-400" />
+                    <span>Activado</span>
+                  </>
+                ) : (
+                  <>
+                    <ToggleLeft className="w-5 h-5 text-slate-500" />
+                    <span>Desactivado</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 bg-[#0F172A]/40 space-y-3">
+            <p className="text-xs text-slate-300 leading-relaxed">
+              <strong>Modo Desactivado (Por defecto):</strong> El módulo de Backups Técnicos y Exportaciones de Gestión está restringido <strong>exclusivamente al usuario Soporte (SUPERADMIN)</strong>. Los usuarios con rol Administrador (ADMIN) no visualizarán la opción en el menú ni tendrán acceso a las rutas ni a las API.
+            </p>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              <strong>Modo Activado:</strong> Habilita al rol Administrador (ADMIN) para ingresar al módulo, consultar la bitácora histórica y generar respaldos técnicos y descargas de gestión. Ningún otro rol (Supervisor, Operador, Motoquero o Cliente) recibe acceso.
+            </p>
+            <div className="text-[11px] text-slate-400 bg-[#0F172A] p-3.5 rounded-xl border border-[#334155]/60 flex items-start gap-2">
+              <HelpCircle className="w-4 h-4 text-cyan-400 flex-shrink-0 mt-0.5" />
+              <span>
+                <strong>Seguridad y Persistencia:</strong> El estado se persiste en <code>public.system_settings</code> bajo la clave <code>ALLOW_ADMIN_BACKUP</code> y es validado en el Edge Middleware, en los Server Components y en los Route Handlers de descarga/generación.
+              </span>
+            </div>
           </div>
         </div>
 
@@ -464,7 +571,7 @@ export default function SettingsAdminPage() {
         </div>
       </main>
 
-      {/* Confirmation Modal for Feature Flag */}
+      {/* Confirmation Modal for Portal Feature Flag */}
       {showPortalConfirmModal && pendingPortalState !== null && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fadeIn">
           <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
@@ -502,6 +609,52 @@ export default function SettingsAdminPage() {
                 }`}
               >
                 {pendingPortalState ? 'Sí, Activar Portal' : 'Sí, Desactivar Portal'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for Backup Feature Flag (ADM-02) */}
+      {showBackupConfirmModal && pendingBackupState !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fadeIn">
+          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center gap-3 text-cyan-400">
+              <AlertCircle className="w-6 h-6 flex-shrink-0" />
+              <h3 className="text-base font-bold font-heading text-white">
+                {pendingBackupState
+                  ? 'Confirmar Acceso a Backups para ADMIN'
+                  : 'Confirmar Restricción de Backups'}
+              </h3>
+            </div>
+            
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {pendingBackupState
+                ? '¿Está seguro de habilitar el módulo de Backups y Exportaciones para los Administradores? Podrán consultar la bitácora técnica de respaldos y generar descargas de gestión.'
+                : '¿Está seguro de revocar el acceso a Backups para los Administradores? El módulo quedará reservado exclusivamente para el usuario de Soporte (SUPERADMIN).'}
+            </p>
+
+            <div className="pt-3 border-t border-[#334155] flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBackupConfirmModal(false);
+                  setPendingBackupState(null);
+                }}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmBackupToggle}
+                className={`px-4 py-2 rounded-xl text-xs font-bold font-heading uppercase shadow-md ${
+                  pendingBackupState
+                    ? 'bg-cyan-500 hover:bg-cyan-600 text-slate-950'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
+                }`}
+              >
+                {pendingBackupState ? 'Sí, Habilitar a ADMIN' : 'Sí, Restringir a Soporte'}
               </button>
             </div>
           </div>

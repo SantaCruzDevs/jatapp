@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
 
 export async function POST(req: Request) {
   try {
@@ -8,6 +9,11 @@ export async function POST(req: Request) {
 
     if (!authData.user) {
       return NextResponse.json({ success: false, error: 'No autorizado.' }, { status: 401 });
+    }
+
+    const pwdCheck = await assertPasswordChangeNotRequired(authData.user.id, supabase);
+    if (pwdCheck.blocked) {
+      return NextResponse.json({ success: false, error: pwdCheck.error }, { status: 403 });
     }
 
     const body = await req.json();

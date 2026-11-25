@@ -154,26 +154,10 @@ export async function setPrimaryContact(
 ): Promise<{ error: Error | null }> {
   const supabase = createClient();
 
-  if (customerId !== null) {
-    const { data: cust, error: custErr } = await supabase
-      .from('customers')
-      .select('company_id')
-      .eq('id', customerId)
-      .single();
-
-    if (custErr || !cust) {
-      return { error: new Error('El cliente especificado como contacto principal no existe.') };
-    }
-
-    if (cust.company_id !== companyId) {
-      return { error: new Error('Aislamiento multitenant: El contacto principal debe ser un solicitante de la misma empresa.') };
-    }
-  }
-
-  const { error: updateErr } = await supabase
-    .from('companies')
-    .update({ primary_contact_customer_id: customerId })
-    .eq('id', companyId);
+  const { error: updateErr } = await supabase.rpc('set_company_primary_contact', {
+    p_company_id: companyId,
+    p_customer_id: customerId,
+  });
 
   if (updateErr) {
     console.error('Error updating company primary contact:', updateErr);

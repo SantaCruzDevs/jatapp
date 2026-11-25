@@ -234,3 +234,61 @@ export async function reactivateDriver(driverId: string): Promise<{ data: Driver
 
   return { data: updatedDriver as Driver, error: null };
 }
+
+/**
+ * Normalizes text removing accents, diacritics, extra whitespace, and lowercasing.
+ */
+export function normalizeDriverSearchText(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Checks if a driver strictly matches a search query by:
+ * 1. Movil number (assigned integer, e.g. "1", "16", "#16", "movil 16")
+ * 2. Full name of the driver profile (normalized, accent-insensitive)
+ *
+ * Explicitly EXCLUDES vehicle plate, personal phone, address, email, CI, etc.
+ */
+export function matchesDriverQuery(driver: DriverWithProfile, query: string): boolean {
+  const cleanQuery = normalizeDriverSearchText(query);
+  if (!cleanQuery) return false;
+
+  // 1. Check Movil Number (exact digits or substring, e.g. "1" matches 1, 16, 21)
+  if (driver.movil_number !== null && driver.movil_number !== undefined) {
+    const movilStr = String(driver.movil_number);
+    const movilWithHash = `#${movilStr}`;
+
+    // Extract digits if query starts with '#' or 'movil' / 'móvil'
+    const numericPart = cleanQuery
+      .replace(/^m[oó]vil\s*/i, '')
+      .replace(/^#/, '')
+      .trim();
+
+    if (
+      (numericPart && movilStr.includes(numericPart)) ||
+      movilWithHash.includes(cleanQuery) ||
+      movilStr.includes(cleanQuery)
+    ) {
+      return true;
+    }
+  }
+
+  // 2. Check Driver Full Name (accent-insensitive, case-insensitive)
+  const normalizedName = normalizeDriverSearchText(driver.profile?.full_name || '');
+  if (normalizedName) {
+    if (normalizedName.includes(cleanQuery)) {
+      return true;
+    }
+    // Multi-word matching (e.g. "carlos gomez" matches "Carlos Alberto Gómez")
+    const words = cleanQuery.split(/\s+/).filter(Boolean);
+    if (words.length > 1 && words.every((word) => normalizedName.includes(word))) {
+      return true;
+    }
+  }
+
+  return false;
+}

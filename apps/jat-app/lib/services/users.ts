@@ -4,6 +4,12 @@ import { Profile, Driver, UserRole } from '@/types/database.types';
 export interface ProfileWithDriver extends Profile {
   email?: string | null;
   driver?: Driver | null;
+  company?: {
+    id: string;
+    business_name: string;
+    trade_name?: string | null;
+    nit?: string | null;
+  } | null;
 }
 
 export interface CreateUserData {
@@ -58,10 +64,29 @@ export async function getProfiles(filters?: { role?: string; search?: string }):
     console.warn('No se pudieron cargar los correos de Auth:', e);
   }
 
+  // Fetch company mapping for CLIENT_USER profiles
+  let companyMap: Record<string, any> = {};
+  try {
+    const { data: companyUserData } = await supabase
+      .from('company_users')
+      .select('profile_id, company:companies(id, business_name, trade_name, nit)');
+
+    if (companyUserData && companyUserData.length > 0) {
+      for (const cu of companyUserData as any[]) {
+        if (cu.profile_id && cu.company) {
+          companyMap[cu.profile_id] = cu.company;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('No se pudieron cargar las empresas vinculadas:', e);
+  }
+
   const formatted: ProfileWithDriver[] = (data || []).map((p: any) => ({
     ...p,
     email: emailMap[p.id] || p.email || null,
     driver: Array.isArray(p.driver) ? (p.driver[0] || null) : (p.driver || null),
+    company: companyMap[p.id] || null,
   }));
 
   return formatted;

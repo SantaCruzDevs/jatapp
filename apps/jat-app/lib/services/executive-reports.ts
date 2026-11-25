@@ -1,22 +1,53 @@
 import { createClient } from '@/lib/supabase/client';
-import { Ride, PaymentMethod } from '@/types/database.types';
-import { getCompanyAccountSummary } from './company-account';
-import { getDriverCashSummary } from './driver-settlements';
+import { Company, PaymentMethod, Ride } from '@/types/database.types';
+import {
+  buildDriverPerformanceEvolution,
+  buildMonthlyBillingEvolution,
+  buildWeeklyBillingEvolution,
+  calculatePaidSettlementsAndBonuses,
+  calculatePaymentDistribution,
+  calculatePendingDriverSettlements,
+  computeCompanyBalancesBatch,
+  DriverEvolutionPoint,
+  fetchPaginatedRows,
+  getLaPazDateString,
+  getLaPazDayBoundsIso,
+  getLaPazYearBoundsIso,
+  MonthlyBillingRow,
+  paginateCompanyDebtRanking,
+  PaginatedCompanyDebtResult,
+  round2,
+  WeeklyBillingRow,
+} from '@/lib/reports/dashboard-kpis';
 
 export interface ExecutiveMetrics {
   period_start: string;
   period_end: string;
+  // Resultados del período
   total_completed_rides: number;
   total_cancelled_rides: number;
-  gross_facturacion: number; // T
-  cash_facturacion: number; // E (Efectivo)
-  qr_facturacion: number; // QR (Central)
-  ticket_facturacion: number; // Ticket Corporativo
-  driver_payout_80: number; // Sum 80% motoqueros
-  central_commission_20: number; // Sum 20% central commission
-  company_accounts_receivable: number; // Total pending balance across companies
-  total_corporate_payments: number; // Sum of corporate payments received
-  net_operating_result: number; // Central revenue - driver payout obligations
+  gross_facturacion: number;
+  cash_facturacion: number;
+  qr_facturacion: number;
+  ticket_facturacion: number;
+  unspecified_facturacion: number;
+  ticket_count: number;
+  cash_count: number;
+  qr_count: number;
+  unspecified_count: number;
+  driver_payout_80: number;
+  central_commission_20: number;
+  paid_settlements_amount: number;
+  paid_settlements_count: number;
+  bonuses_delivered_amount: number;
+  driver_collections_paid_amount: number;
+  period_corporate_payments: number;
+  // Saldos actuales (históricos al momento actual)
+  company_accounts_receivable: number;
+  pending_to_pay_drivers: number;
+  pending_to_collect_drivers: number;
+  drivers_to_pay_count: number;
+  drivers_to_collect_count: number;
 }
 
 export interface DriverPerformanceReport {
@@ -28,6 +59,7 @@ export interface DriverPerformanceReport {
   cash_handled: number;
   qr_fare: number;
   ticket_fare: number;
+  unspecified_fare: number;
   driver_80_share: number;
   central_20_share: number;
   net_balance: number;
@@ -50,18 +82,20 @@ export interface CompanyPerformanceReport {
 }
 
 export interface DailyMovementRow {
-  date_label: string; // YYYY-MM-DD
+  date_label: string; // YYYY-MM-DD (America/La_Paz)
   total_rides: number;
   gross_fare: number;
   cash_fare: number;
   qr_fare: number;
   ticket_fare: number;
+  unspecified_fare: number;
   driver_80: number;
   central_20: number;
 }
 
 /**
- * Calculates global executive metrics for a specified time period.
+ * Calculates global executive metrics for a specified time period (America/La_Paz)
+ * and current historical balances in parallel batch queries.
  */
 export async function getExecutiveMetrics(
   periodStart?: string,
@@ -69,85 +103,177 @@ export async function getExecutiveMetrics(
 ): Promise<{ metrics: ExecutiveMetrics | null; error: Error | null }> {
   const supabase = createClient();
 
-  const now = new Date();
-  const start = periodStart ? new Date(periodStart) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-  const end = periodEnd ? new Date(periodEnd) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const todayLaPaz = getLaPazDateString(new Date());
+  const defaultBounds = getLaPazDayBoundsIso(todayLaPaz);
+  const startIso = periodStart || defaultBounds.startIso;
+  const endIso = periodEnd || defaultBounds.endIso;
 
-  const startIso = start.toISOString();
-  const endIso = end.toISOString();
+  const [
+    periodRidesRes,
+    paidSettlementsRes,
+    periodPaymentsRes,
+    unsettledRidesRes,
+    pendingClosedSettlementsRes,
+    companiesRes,
+    allTicketRidesRes,
+    allCompanyPaymentsRes,
+    allCompanyAdjustmentsRes,
+  ] = await Promise.all([
+    supabase
+      .from('rides')
+      .select('id, status, payment_method, total_fare, created_at')
+      .gte('created_at', startIso)
+      .lte('created_at', endIso),
+    supabase
+      .from('driver_settlements')
+      .select('settlement_status, payment_status, final_net_balance, bonus_amount, paid_at')
+      .eq('settlement_status', 'closed')
+      .eq('payment_status', 'paid')
+      .gte('paid_at', startIso)
+      .lte('paid_at', endIso),
+    supabase
+      .from('company_payments')
+      .select('amount, payment_status, payment_date')
+      .gte('payment_date', startIso)
+      .lte('payment_date', endIso),
+    supabase
+      .from('rides')
+      .select('driver_id, status, payment_method, total_fare, is_settled')
+      .eq('status', 'completed')
+      .eq('is_settled', false),
+    supabase
+      .from('driver_settlements')
+      .select('driver_id, final_net_balance')
+      .eq('settlement_status', 'closed')
+      .eq('payment_status', 'pending_payment'),
+    supabase.from('companies').select('*'),
+    supabase
+      .from('rides')
+      .select('company_id, total_fare')
+      .eq('status', 'completed')
+      .eq('payment_method', 'Ticket'),
+    supabase.from('company_payments').select('company_id, amount, payment_status, payment_date'),
+    supabase.from('company_adjustments').select('company_id, amount, adjustment_type, adjustment_status'),
+  ]);
 
-  // 1. Fetch completed rides in period
-  const { data: ridesData, error: ridesErr } = await supabase
-    .from('rides')
-    .select('*')
-    .gte('created_at', startIso)
-    .lte('created_at', endIso);
-
-  if (ridesErr) {
-    console.error('Error fetching executive rides metrics:', ridesErr);
-    return { metrics: null, error: new Error(ridesErr.message) };
+  if (periodRidesRes.error) {
+    console.error('Error fetching executive rides metrics:', periodRidesRes.error);
+    return { metrics: null, error: new Error(periodRidesRes.error.message) };
   }
 
-  const rides = (ridesData || []) as Ride[];
-  const completedRides = rides.filter((r) => r.status === 'completed');
-  const cancelledRides = rides.filter((r) => r.status === 'cancelled');
+  const periodRides = (periodRidesRes.data || []) as Ride[];
+  const cancelledCount = periodRides.filter((r) => r.status === 'cancelled').length;
+  const dist = calculatePaymentDistribution(periodRides);
 
-  let gross = 0;
-  let cash = 0;
-  let qr = 0;
-  let ticket = 0;
+  const driver80 = round2(dist.gross_facturacion * 0.8);
+  const central20 = round2(dist.gross_facturacion * 0.2);
 
-  completedRides.forEach((r) => {
-    const fare = Number(r.total_fare || 0);
-    gross += fare;
-    const pm = r.payment_method as PaymentMethod;
-    if (pm === 'Efectivo') cash += fare;
-    else if (pm === 'QR') qr += fare;
-    else if (pm === 'Ticket') ticket += fare;
-    else cash += fare;
-  });
+  const paidSummary = calculatePaidSettlementsAndBonuses(paidSettlementsRes.data || []);
 
-  const driver80 = Number((gross * 0.80).toFixed(2));
-  const central20 = Number((gross * 0.20).toFixed(2));
+  const periodCorporatePayments = round2(
+    (periodPaymentsRes.data || [])
+      .filter((p) => p.payment_status !== 'voided')
+      .reduce((acc, p) => acc + Number(p.amount || 0), 0)
+  );
 
-  // 2. Fetch Corporate Accounts Summary across all active companies
-  const { data: companies } = await supabase.from('companies').select('id');
-  let totalReceivable = 0;
-  let totalPaymentsReceived = 0;
+  const pendingDrivers = calculatePendingDriverSettlements(
+    unsettledRidesRes.data || [],
+    pendingClosedSettlementsRes.data || []
+  );
 
-  if (companies && companies.length > 0) {
-    for (const comp of companies) {
-      const { summary } = await getCompanyAccountSummary(comp.id);
-      if (summary) {
-        totalReceivable += summary.pending_balance;
-        totalPaymentsReceived += summary.total_payments;
-      }
-    }
-  }
+  const companyBalances = computeCompanyBalancesBatch(
+    (companiesRes.data || []) as Company[],
+    allTicketRidesRes.data || [],
+    allCompanyPaymentsRes.data || [],
+    allCompanyAdjustmentsRes.data || []
+  );
 
-  const netOperatingResult = Number((qr + totalPaymentsReceived + central20 - cash).toFixed(2));
+  const totalReceivable = round2(
+    companyBalances.reduce((acc, c) => acc + c.pending_balance, 0)
+  );
 
   const metrics: ExecutiveMetrics = {
     period_start: startIso,
     period_end: endIso,
-    total_completed_rides: completedRides.length,
-    total_cancelled_rides: cancelledRides.length,
-    gross_facturacion: Number(gross.toFixed(2)),
-    cash_facturacion: Number(cash.toFixed(2)),
-    qr_facturacion: Number(qr.toFixed(2)),
-    ticket_facturacion: Number(ticket.toFixed(2)),
+    total_completed_rides: dist.total_completed_rides,
+    total_cancelled_rides: cancelledCount,
+    gross_facturacion: dist.gross_facturacion,
+    cash_facturacion: dist.cash_facturacion,
+    qr_facturacion: dist.qr_facturacion,
+    ticket_facturacion: dist.ticket_facturacion,
+    unspecified_facturacion: dist.unspecified_facturacion,
+    ticket_count: dist.ticket_count,
+    cash_count: dist.cash_count,
+    qr_count: dist.qr_count,
+    unspecified_count: dist.unspecified_count,
     driver_payout_80: driver80,
     central_commission_20: central20,
-    company_accounts_receivable: Number(totalReceivable.toFixed(2)),
-    total_corporate_payments: Number(totalPaymentsReceived.toFixed(2)),
-    net_operating_result: netOperatingResult,
+    paid_settlements_amount: paidSummary.paid_settlements_amount,
+    paid_settlements_count: paidSummary.paid_settlements_count,
+    bonuses_delivered_amount: paidSummary.bonuses_delivered_amount,
+    driver_collections_paid_amount: paidSummary.driver_collections_paid_amount,
+    period_corporate_payments: periodCorporatePayments,
+    company_accounts_receivable: totalReceivable,
+    pending_to_pay_drivers: pendingDrivers.pending_to_pay_drivers,
+    pending_to_collect_drivers: pendingDrivers.pending_to_collect_drivers,
+    drivers_to_pay_count: pendingDrivers.drivers_to_pay_count,
+    drivers_to_collect_count: pendingDrivers.drivers_to_collect_count,
   };
 
   return { metrics, error: null };
 }
 
 /**
- * Generates driver fleet performance breakdown for a specified period.
+ * Fetches stacked billing evolution (Ene..current month) in America/La_Paz for a given year.
+ */
+export async function getMonthlyBillingEvolution(
+  year: number
+): Promise<{ rows: MonthlyBillingRow[] | null; error: Error | null }> {
+  const supabase = createClient();
+  const { startIso, endIso } = getLaPazYearBoundsIso(year);
+
+  const { data, error } = await supabase
+    .from('rides')
+    .select('status, payment_method, total_fare, created_at')
+    .eq('status', 'completed')
+    .gte('created_at', startIso)
+    .lte('created_at', endIso);
+
+  if (error) {
+    console.error('Error fetching monthly billing evolution:', error);
+    return { rows: null, error: new Error(error.message) };
+  }
+
+  return { rows: buildMonthlyBillingEvolution(data || [], year, getLaPazDateString(new Date())), error: null };
+}
+
+/**
+ * Fetches weekly stacked billing evolution for a [startDateStr, endDateStr] range in America/La_Paz.
+ */
+export async function getWeeklyBillingEvolution(
+  startDateStr: string,
+  endDateStr: string
+): Promise<{ rows: WeeklyBillingRow[] | null; error: Error | null }> {
+  const supabase = createClient();
+  const { startIso, endIso } = getLaPazDayBoundsIso(startDateStr, endDateStr);
+
+  const { data, error } = await supabase
+    .from('rides')
+    .select('status, payment_method, total_fare, created_at')
+    .eq('status', 'completed')
+    .gte('created_at', startIso)
+    .lte('created_at', endIso);
+
+  if (error) {
+    console.error('Error fetching weekly billing evolution:', error);
+    return { rows: null, error: new Error(error.message) };
+  }
+
+  return { rows: buildWeeklyBillingEvolution(data || [], startDateStr, endDateStr), error: null };
+}
+
+/**
+ * Generates driver fleet performance breakdown for a specified period (batch query, no N+1).
  */
 export async function getDriverPerformanceReport(
   periodStart?: string,
@@ -155,85 +281,401 @@ export async function getDriverPerformanceReport(
 ): Promise<{ report: DriverPerformanceReport[] | null; error: Error | null }> {
   const supabase = createClient();
 
-  const { data: drivers, error: drvErr } = await supabase
-    .from('drivers')
-    .select(`
-      id,
-      movil_number,
-      profile:profiles (
-        full_name
-      )
-    `)
-    .order('movil_number', { ascending: true });
+  const todayLaPaz = getLaPazDateString(new Date());
+  const defaultBounds = getLaPazDayBoundsIso(todayLaPaz);
+  const startIso = periodStart || defaultBounds.startIso;
+  const endIso = periodEnd || defaultBounds.endIso;
 
-  if (drvErr || !drivers) {
-    return { report: null, error: new Error(drvErr?.message || 'Error al obtener conductores.') };
+  const [driversRes, ridesRes] = await Promise.all([
+    supabase
+      .from('drivers')
+      .select(`
+        id,
+        movil_number,
+        profile:profiles (
+          full_name
+        )
+      `)
+      .order('movil_number', { ascending: true }),
+    supabase
+      .from('rides')
+      .select('driver_id, payment_method, total_fare')
+      .eq('status', 'completed')
+      .gte('created_at', startIso)
+      .lte('created_at', endIso),
+  ]);
+
+  if (driversRes.error || !driversRes.data) {
+    return { report: null, error: new Error(driversRes.error?.message || 'Error al obtener conductores.') };
   }
 
-  const report: DriverPerformanceReport[] = [];
+  const aggMap = new Map<
+    string,
+    { count: number; gross: number; cash: number; qr: number; ticket: number; unspecified: number }
+  >();
 
-  for (const d of drivers) {
-    const { summary } = await getDriverCashSummary(d.id, periodStart, periodEnd);
-    if (summary) {
-      report.push({
-        driver_id: d.id,
-        movil_number: d.movil_number,
-        driver_name: (d.profile as { full_name?: string } | null)?.full_name || `Móvil #${d.movil_number}`,
-        total_rides: summary.total_rides,
-        gross_fare: summary.gross_amount,
-        cash_handled: summary.cash_amount,
-        qr_fare: summary.qr_amount,
-        ticket_fare: summary.ticket_amount,
-        driver_80_share: summary.driver_share_80,
-        central_20_share: summary.central_share_20,
-        net_balance: summary.net_balance,
-        result_type: summary.result_type,
-      });
-    }
+  for (const r of ridesRes.data || []) {
+    if (!r.driver_id) continue;
+    const cur = aggMap.get(r.driver_id) || { count: 0, gross: 0, cash: 0, qr: 0, ticket: 0, unspecified: 0 };
+    const fare = Number(r.total_fare || 0);
+    cur.count += 1;
+    cur.gross += fare;
+    if (r.payment_method === 'Efectivo') cur.cash += fare;
+    else if (r.payment_method === 'QR') cur.qr += fare;
+    else if (r.payment_method === 'Ticket') cur.ticket += fare;
+    else cur.unspecified += fare;
+    aggMap.set(r.driver_id, cur);
   }
+
+  const report: DriverPerformanceReport[] = driversRes.data.map((d) => {
+    const agg = aggMap.get(d.id) || { count: 0, gross: 0, cash: 0, qr: 0, ticket: 0, unspecified: 0 };
+    const gross = round2(agg.gross);
+    const cash = round2(agg.cash);
+    const qr = round2(agg.qr);
+    const ticket = round2(agg.ticket);
+    const unspecified = round2(agg.unspecified);
+    const driver80 = round2(gross * 0.8);
+    const central20 = round2(gross * 0.2);
+    const netBalance = round2(driver80 - cash - qr);
+
+    let resultType: 'motojat_paga' | 'motoquero_rinde' | 'conciliado' = 'conciliado';
+    if (netBalance > 0.009) resultType = 'motojat_paga';
+    else if (netBalance < -0.009) resultType = 'motoquero_rinde';
+
+    return {
+      driver_id: d.id,
+      movil_number: d.movil_number,
+      driver_name: (d.profile as { full_name?: string } | null)?.full_name || `Móvil #${d.movil_number}`,
+      total_rides: agg.count,
+      gross_fare: gross,
+      cash_handled: cash,
+      qr_fare: qr,
+      ticket_fare: ticket,
+      unspecified_fare: unspecified,
+      driver_80_share: driver80,
+      central_20_share: central20,
+      net_balance: netBalance,
+      result_type: resultType,
+    };
+  });
 
   return { report, error: null };
 }
 
 /**
- * Generates corporate companies performance report.
+ * Fetches driver fleet productivity + temporal evolution series in paginated batches.
+ *
+ * Criterio de atribución temporal:
+ *   Filtra por `rides.created_at` (fecha de registro de la carrera en `America/La_Paz`,
+ *   no necesariamente su instante de finalización), ya que `public.rides` no tiene `completed_at`
+ *   y `updated_at` cambia con liquidaciones o ajustes posteriores.
+ *
+ * Consistencia de conjunto:
+ *   Incluye únicamente carreras con `status = 'completed'` y `driver_id` no nulo.
+ *   Las carreras completadas sin `driver_id` (ej. por eliminación previa de conductor) se excluyen
+ *   de forma uniforme tanto de los indicadores por conductor como de la evolución temporal,
+ *   reportando su cantidad en `excludedUnassignedCount` para trazabilidad.
  */
-export async function getCompanyPerformanceReport(): Promise<{ report: CompanyPerformanceReport[] | null; error: Error | null }> {
+export interface DriverAnalyticsRide {
+  id: string;
+  driver_id: string | null;
+  status: string;
+  payment_method: string | null;
+  total_fare: number | null;
+  created_at: string;
+}
+
+export async function getDriverAnalyticsReport(params: {
+  mode: 'weekly' | 'monthly' | 'annual' | 'custom';
+  year: number;
+  startDateStr: string;
+  endDateStr: string;
+}): Promise<{
+  report: DriverPerformanceReport[] | null;
+  evolution: DriverEvolutionPoint[] | null;
+  rides: DriverAnalyticsRide[];
+  excludedUnassignedCount: number;
+  error: Error | null;
+}> {
+  const supabase = createClient();
+  const { startIso, endIso } = getLaPazDayBoundsIso(params.startDateStr, params.endDateStr);
+
+  interface DriverRow {
+    id: string;
+    movil_number: number;
+    profile: { full_name?: string } | { full_name?: string }[] | null;
+  }
+
+  interface CompletedRideRow {
+    id: string;
+    driver_id: string | null;
+    status: string;
+    payment_method: string | null;
+    total_fare: number | null;
+    created_at: string;
+  }
+
+  const [driversRes, ridesRes] = await Promise.all([
+    fetchPaginatedRows<DriverRow>(async (from, to) => {
+      const res = await supabase
+        .from('drivers')
+        .select(`
+          id,
+          movil_number,
+          profile:profiles (
+            full_name
+          )
+        `)
+        .order('movil_number', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as DriverRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CompletedRideRow>(async (from, to) => {
+      const res = await supabase
+        .from('rides')
+        .select('id, driver_id, status, payment_method, total_fare, created_at')
+        .eq('status', 'completed')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CompletedRideRow[] | null) ?? null, error: res.error };
+    }),
+  ]);
+
+  if (driversRes.error || !driversRes.data) {
+    return {
+      report: null,
+      evolution: null,
+      rides: [],
+      excludedUnassignedCount: 0,
+      error: driversRes.error || new Error('Error al obtener conductores.'),
+    };
+  }
+  if (ridesRes.error || !ridesRes.data) {
+    return {
+      report: null,
+      evolution: null,
+      rides: [],
+      excludedUnassignedCount: 0,
+      error: ridesRes.error || new Error('Error al obtener carreras completadas.'),
+    };
+  }
+
+  // Unified dataset: only completed rides with a valid driver_id
+  let excludedUnassignedCount = 0;
+  const assignedRides: CompletedRideRow[] = [];
+  for (const r of ridesRes.data) {
+    if (!r.driver_id) {
+      excludedUnassignedCount += 1;
+      continue;
+    }
+    assignedRides.push(r);
+  }
+
+  const aggMap = new Map<
+    string,
+    { count: number; gross: number; cash: number; qr: number; ticket: number; unspecified: number }
+  >();
+
+  for (const r of assignedRides) {
+    const driverId = r.driver_id!;
+    const cur = aggMap.get(driverId) || { count: 0, gross: 0, cash: 0, qr: 0, ticket: 0, unspecified: 0 };
+    const fare = Number(r.total_fare || 0);
+    cur.count += 1;
+    cur.gross += fare;
+    if (r.payment_method === 'Efectivo') cur.cash += fare;
+    else if (r.payment_method === 'QR') cur.qr += fare;
+    else if (r.payment_method === 'Ticket') cur.ticket += fare;
+    else cur.unspecified += fare;
+    aggMap.set(driverId, cur);
+  }
+
+  const report: DriverPerformanceReport[] = driversRes.data.map((d) => {
+    const agg = aggMap.get(d.id) || { count: 0, gross: 0, cash: 0, qr: 0, ticket: 0, unspecified: 0 };
+    const gross = round2(agg.gross);
+    const cash = round2(agg.cash);
+    const qr = round2(agg.qr);
+    const ticket = round2(agg.ticket);
+    const unspecified = round2(agg.unspecified);
+    const driver80 = round2(gross * 0.8);
+    const central20 = round2(gross * 0.2);
+    const netBalance = round2(driver80 - cash - qr);
+
+    let resultType: 'motojat_paga' | 'motoquero_rinde' | 'conciliado' = 'conciliado';
+    if (netBalance > 0.009) resultType = 'motojat_paga';
+    else if (netBalance < -0.009) resultType = 'motoquero_rinde';
+
+    const profileObj = Array.isArray(d.profile) ? d.profile[0] : d.profile;
+
+    return {
+      driver_id: d.id,
+      movil_number: d.movil_number,
+      driver_name: profileObj?.full_name || `Móvil #${d.movil_number}`,
+      total_rides: agg.count,
+      gross_fare: gross,
+      cash_handled: cash,
+      qr_fare: qr,
+      ticket_fare: ticket,
+      unspecified_fare: unspecified,
+      driver_80_share: driver80,
+      central_20_share: central20,
+      net_balance: netBalance,
+      result_type: resultType,
+    };
+  });
+
+  const evolution = buildDriverPerformanceEvolution(
+    assignedRides,
+    params.mode,
+    params.year,
+    params.startDateStr,
+    params.endDateStr,
+    getLaPazDateString(new Date())
+  );
+
+  return { report, evolution, rides: assignedRides, excludedUnassignedCount, error: null };
+}
+
+/**
+ * Generates corporate companies performance report (paginated batch queries, current historical balances).
+ */
+export async function getCompanyPerformanceReport(): Promise<{
+  report: CompanyPerformanceReport[] | null;
+  error: Error | null;
+}> {
   const supabase = createClient();
 
-  const { data: companies, error: compErr } = await supabase
-    .from('companies')
-    .select('*')
-    .order('business_name', { ascending: true });
-
-  if (compErr || !companies) {
-    return { report: null, error: new Error(compErr?.message || 'Error al obtener empresas.') };
+  interface CompRideRow {
+    id: string;
+    company_id: string | null;
+    total_fare: number | string | null;
+  }
+  interface CompPaymentRow {
+    id: string;
+    company_id: string;
+    amount: number | string | null;
+    payment_status?: string | null;
+    payment_date?: string | null;
+  }
+  interface CompAdjustmentRow {
+    id: string;
+    company_id: string;
+    amount: number | string | null;
+    adjustment_type?: string | null;
+    adjustment_status?: string | null;
   }
 
-  const report: CompanyPerformanceReport[] = [];
+  const [companiesRes, ticketRidesRes, paymentsRes, adjustmentsRes] = await Promise.all([
+    fetchPaginatedRows<Company & { id: string }>(async (from, to) => {
+      const res = await supabase
+        .from('companies')
+        .select('*')
+        .order('business_name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as (Company & { id: string })[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CompRideRow>(async (from, to) => {
+      const res = await supabase
+        .from('rides')
+        .select('id, company_id, total_fare')
+        .eq('status', 'completed')
+        .eq('payment_method', 'Ticket')
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CompRideRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CompPaymentRow>(async (from, to) => {
+      const res = await supabase
+        .from('company_payments')
+        .select('id, company_id, amount, payment_status, payment_date')
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CompPaymentRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CompAdjustmentRow>(async (from, to) => {
+      const res = await supabase
+        .from('company_adjustments')
+        .select('id, company_id, amount, adjustment_type, adjustment_status')
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CompAdjustmentRow[] | null) ?? null, error: res.error };
+    }),
+  ]);
 
-  for (const c of companies) {
-    const { summary } = await getCompanyAccountSummary(c.id);
-    if (summary) {
-      report.push({
-        company_id: c.id,
-        business_name: c.business_name,
-        nit: c.nit,
-        total_rides: summary.movements_count,
-        total_charges: summary.total_charges,
-        total_payments: summary.total_payments,
-        total_adjustments: summary.total_adjustments,
-        pending_balance: summary.pending_balance,
-        cobranza_status: summary.cobranza_status,
-      });
-    }
+  if (companiesRes.error || !companiesRes.data) {
+    return { report: null, error: companiesRes.error || new Error('Error al obtener empresas.') };
   }
+  if (ticketRidesRes.error || !ticketRidesRes.data) {
+    return { report: null, error: ticketRidesRes.error || new Error('Error al obtener carreras corporativas.') };
+  }
+  if (paymentsRes.error || !paymentsRes.data) {
+    return { report: null, error: paymentsRes.error || new Error('Error al obtener pagos corporativos.') };
+  }
+  if (adjustmentsRes.error || !adjustmentsRes.data) {
+    return { report: null, error: adjustmentsRes.error || new Error('Error al obtener ajustes corporativos.') };
+  }
+
+  const report = computeCompanyBalancesBatch(
+    companiesRes.data as Company[],
+    ticketRidesRes.data,
+    paymentsRes.data,
+    adjustmentsRes.data
+  );
 
   return { report, error: null };
 }
 
 /**
- * Generates daily movement log rows for chart / breakdown.
+ * Fetches minimal columns to compute and paginate historical corporate debt ranking (10 per page).
+ * Excludes zero balances and applies deterministic tie-breaking.
+ */
+export async function getCompanyDebtRankingPage(params: {
+  order: 'desc' | 'asc';
+  page: number;
+  pageSize?: number;
+}): Promise<{
+  result: PaginatedCompanyDebtResult<CompanyPerformanceReport> | null;
+  error: Error | null;
+}> {
+  const supabase = createClient();
+
+  const [companiesRes, ticketRidesRes, paymentsRes, adjustmentsRes] = await Promise.all([
+    supabase.from('companies').select('id, business_name, nit, tax_mode'),
+    supabase
+      .from('rides')
+      .select('company_id, total_fare')
+      .eq('status', 'completed')
+      .eq('payment_method', 'Ticket'),
+    supabase.from('company_payments').select('company_id, amount, payment_status'),
+    supabase.from('company_adjustments').select('company_id, amount, adjustment_type, adjustment_status'),
+  ]);
+
+  if (companiesRes.error || !companiesRes.data) {
+    return {
+      result: null,
+      error: new Error(companiesRes.error?.message || 'Error al obtener ranking de empresas.'),
+    };
+  }
+
+  const computed = computeCompanyBalancesBatch(
+    companiesRes.data as Company[],
+    ticketRidesRes.data || [],
+    paymentsRes.data || [],
+    adjustmentsRes.data || []
+  );
+
+  return {
+    result: paginateCompanyDebtRanking(computed, params.order, params.page, params.pageSize ?? 10),
+    error: null,
+  };
+}
+
+/**
+ * Generates daily movement log rows grouped in America/La_Paz timezone.
  */
 export async function getDailyMovementLogs(
   periodStart?: string,
@@ -241,16 +683,17 @@ export async function getDailyMovementLogs(
 ): Promise<{ logs: DailyMovementRow[] | null; error: Error | null }> {
   const supabase = createClient();
 
-  const now = new Date();
-  const start = periodStart ? new Date(periodStart) : new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 0, 0, 0);
-  const end = periodEnd ? new Date(periodEnd) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const todayLaPaz = getLaPazDateString(new Date());
+  const defaultBounds = getLaPazDayBoundsIso(todayLaPaz);
+  const startIso = periodStart || defaultBounds.startIso;
+  const endIso = periodEnd || defaultBounds.endIso;
 
   const { data: rides, error } = await supabase
     .from('rides')
-    .select('*')
+    .select('status, payment_method, total_fare, created_at')
     .eq('status', 'completed')
-    .gte('created_at', start.toISOString())
-    .lte('created_at', end.toISOString())
+    .gte('created_at', startIso)
+    .lte('created_at', endIso)
     .order('created_at', { ascending: true });
 
   if (error) {
@@ -260,7 +703,7 @@ export async function getDailyMovementLogs(
   const map = new Map<string, DailyMovementRow>();
 
   (rides || []).forEach((r) => {
-    const dateLabel = new Date(r.created_at).toISOString().split('T')[0];
+    const dateLabel = getLaPazDateString(r.created_at);
     const fare = Number(r.total_fare || 0);
 
     if (!map.has(dateLabel)) {
@@ -271,6 +714,7 @@ export async function getDailyMovementLogs(
         cash_fare: 0,
         qr_fare: 0,
         ticket_fare: 0,
+        unspecified_fare: 0,
         driver_80: 0,
         central_20: 0,
       });
@@ -278,16 +722,16 @@ export async function getDailyMovementLogs(
 
     const item = map.get(dateLabel)!;
     item.total_rides += 1;
-    item.gross_fare += fare;
+    item.gross_fare = round2(item.gross_fare + fare);
 
-    const pm = r.payment_method as PaymentMethod;
-    if (pm === 'Efectivo') item.cash_fare += fare;
-    else if (pm === 'QR') item.qr_fare += fare;
-    else if (pm === 'Ticket') item.ticket_fare += fare;
-    else item.cash_fare += fare;
+    const pm = r.payment_method as PaymentMethod | null;
+    if (pm === 'Efectivo') item.cash_fare = round2(item.cash_fare + fare);
+    else if (pm === 'QR') item.qr_fare = round2(item.qr_fare + fare);
+    else if (pm === 'Ticket') item.ticket_fare = round2(item.ticket_fare + fare);
+    else item.unspecified_fare = round2(item.unspecified_fare + fare);
 
-    item.driver_80 = Number((item.gross_fare * 0.80).toFixed(2));
-    item.central_20 = Number((item.gross_fare * 0.20).toFixed(2));
+    item.driver_80 = round2(item.gross_fare * 0.8);
+    item.central_20 = round2(item.gross_fare * 0.2);
   });
 
   const logs = Array.from(map.values()).sort((a, b) => a.date_label.localeCompare(b.date_label));
@@ -306,21 +750,28 @@ export function exportExecutiveReportCSV(
   const lines: string[] = [];
 
   lines.push('MOTOSERVI JUSTO A TIEMPO S.R.L. — REPORTE EJECUTIVO GLOBAL');
-  lines.push(`Periodo: ${new Date(metrics.period_start).toLocaleDateString()} al ${new Date(metrics.period_end).toLocaleDateString()}`);
-  lines.push(`Fecha Emisión: ${new Date().toLocaleString('es-BO')}`);
+  lines.push(`Periodo: ${getLaPazDateString(metrics.period_start)} al ${getLaPazDateString(metrics.period_end)} (America/La_Paz)`);
+  lines.push(`Fecha Emisión: ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}`);
   lines.push('');
 
-  lines.push('RESUMEN DE FACTURACIÓN Y CONSOLIDACIÓN FINANCIERA');
-  lines.push(`Carreras Completadas,${metrics.total_completed_rides}`);
-  lines.push(`Carreras Canceladas,${metrics.total_cancelled_rides}`);
-  lines.push(`Facturación Bruta (T),${metrics.gross_facturacion.toFixed(2)}`);
-  lines.push(`Facturación Efectivo (E),${metrics.cash_facturacion.toFixed(2)}`);
+  lines.push('SALDOS ACTUALES Y RESULTADOS DEL PERÍODO');
+  lines.push(`Por Cobrar a Empresas (Saldo Actual),${metrics.company_accounts_receivable.toFixed(2)}`);
+  lines.push(`Liquidaciones Pendientes - Por Pagar a Motoqueros,${metrics.pending_to_pay_drivers.toFixed(2)}`);
+  lines.push(`Liquidaciones Pendientes - Por Rendir a MotoJAT,${metrics.pending_to_collect_drivers.toFixed(2)}`);
+  lines.push(`Carreras Completadas (Período),${metrics.total_completed_rides}`);
+  lines.push(`Carreras Canceladas (Período),${metrics.total_cancelled_rides}`);
+  lines.push(`Facturación Total (Período),${metrics.gross_facturacion.toFixed(2)}`);
+  lines.push(`Facturación Efectivo,${metrics.cash_facturacion.toFixed(2)}`);
   lines.push(`Facturación Pago QR,${metrics.qr_facturacion.toFixed(2)}`);
-  lines.push(`Facturación Vales Corporativos,${metrics.ticket_facturacion.toFixed(2)}`);
-  lines.push(`Ganancia 80% Motoqueros,${metrics.driver_payout_80.toFixed(2)}`);
-  lines.push(`Comisión Central MotoJAT 20%,${metrics.central_commission_20.toFixed(2)}`);
-  lines.push(`Cuentas por Cobrar Empresas,${metrics.company_accounts_receivable.toFixed(2)}`);
-  lines.push(`Abonos Corporativos Recibidos,${metrics.total_corporate_payments.toFixed(2)}`);
+  lines.push(`Facturación Tickets Corporativos,${metrics.ticket_facturacion.toFixed(2)}`);
+  if (metrics.unspecified_facturacion > 0) {
+    lines.push(`Facturación Sin Especificar,${metrics.unspecified_facturacion.toFixed(2)}`);
+  }
+  lines.push(`Base Motoqueros 80%,${metrics.driver_payout_80.toFixed(2)}`);
+  lines.push(`Participación MotoJAT 20%,${metrics.central_commission_20.toFixed(2)}`);
+  lines.push(`Liquidaciones Pagadas en Período,${metrics.paid_settlements_amount.toFixed(2)}`);
+  lines.push(`Bonos Entregados en Período,${metrics.bonuses_delivered_amount.toFixed(2)}`);
+  lines.push(`Cobros de Empresas en Período,${metrics.period_corporate_payments.toFixed(2)}`);
   lines.push('');
 
   lines.push('DESGLOSE DIARIO DE MOVIMIENTOS');
@@ -331,14 +782,14 @@ export function exportExecutiveReportCSV(
   lines.push('');
 
   lines.push('PERFORMANCE DE FLOTA DE MOTOQUEROS');
-  lines.push('Móvil,Nombre Conductor,Carreras,Bruto (Bs.),Efectivo Cobrado (Bs.),QR (Bs.),Tickets (Bs.),80% Payout,Estado Rendición');
+  lines.push('Móvil,Nombre Conductor,Carreras,Bruto (Bs.),Efectivo Cobrado (Bs.),QR (Bs.),Tickets (Bs.),80% Base,Estado Rendición');
   driverReport.forEach((d) => {
     lines.push(`Móvil #${d.movil_number},"${d.driver_name}",${d.total_rides},${d.gross_fare.toFixed(2)},${d.cash_handled.toFixed(2)},${d.qr_fare.toFixed(2)},${d.ticket_fare.toFixed(2)},${d.driver_80_share.toFixed(2)},${d.result_type}`);
   });
   lines.push('');
 
   lines.push('ESTADO DE CUENTAS CORPORATIVAS EMPRESARIALES');
-  lines.push('Empresa,NIT,Total Vales (Bs.),Pagos Recibidos (Bs.),Ajustes (Bs.),Saldo Pendiente (Bs.),Estado Cobranza');
+  lines.push('Empresa,NIT,Total Tickets (Bs.),Pagos Recibidos (Bs.),Ajustes (Bs.),Saldo Pendiente (Bs.),Estado Cobranza');
   companyReport.forEach((c) => {
     lines.push(`"${c.business_name}",${c.nit || 'Sin NIT'},${c.total_charges.toFixed(2)},${c.total_payments.toFixed(2)},${c.total_adjustments.toFixed(2)},${c.pending_balance.toFixed(2)},${c.cobranza_status}`);
   });
@@ -366,14 +817,17 @@ export async function savePeriodClosing(
     total_cash: metrics.cash_facturacion,
     total_qr: metrics.qr_facturacion,
     total_ticket: metrics.ticket_facturacion,
-    total_company_payments: metrics.total_corporate_payments,
+    total_company_payments: metrics.period_corporate_payments,
     total_adjustments: 0,
-    total_driver_settlements: metrics.driver_payout_80,
-    net_operating_result: metrics.net_operating_result,
+    total_driver_settlements: metrics.paid_settlements_amount,
+    net_operating_result: metrics.central_commission_20,
     audit_payload: auditPayload || {
       completed_rides: metrics.total_completed_rides,
       cancelled_rides: metrics.total_cancelled_rides,
       company_accounts_receivable: metrics.company_accounts_receivable,
+      bonuses_delivered_amount: metrics.bonuses_delivered_amount,
+      pending_to_pay_drivers: metrics.pending_to_pay_drivers,
+      pending_to_collect_drivers: metrics.pending_to_collect_drivers,
     },
   };
 

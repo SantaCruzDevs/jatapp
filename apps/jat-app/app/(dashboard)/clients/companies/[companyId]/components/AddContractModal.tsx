@@ -48,7 +48,10 @@ export function AddContractModal({
   const [pdfWarningMsg, setPdfWarningMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
       setContractNumber('');
       setStartDate(new Date().toISOString().split('T')[0]);
       setEndDate('');
@@ -57,7 +60,10 @@ export function AddContractModal({
       setNotes('');
       setErrorMsg(null);
       setPdfWarningMsg(null);
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;

@@ -16,7 +16,8 @@ import {
   Bike, 
   CreditCard,
   ShieldCheck,
-  ShieldAlert
+  ShieldAlert,
+  Key
 } from 'lucide-react';
 
 interface CompanyHeaderProps {
@@ -25,6 +26,7 @@ interface CompanyHeaderProps {
   portalEnabled?: boolean;
   onOpenAddRequester?: () => void;
   onOpenEditCompany?: () => void;
+  onOpenCredentials?: () => void;
 }
 
 export default function CompanyHeader({
@@ -33,6 +35,7 @@ export default function CompanyHeader({
   portalEnabled = false,
   onOpenAddRequester,
   onOpenEditCompany,
+  onOpenCredentials,
 }: CompanyHeaderProps) {
   const getStatusBadge = (status: Company['status']) => {
     if (status === 'active') {
@@ -97,6 +100,17 @@ export default function CompanyHeader({
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-end">
+          {onOpenCredentials && (
+            <button
+              onClick={onOpenCredentials}
+              className="px-3.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
+              title="Gestionar credenciales corporativas y contraseña"
+            >
+              <Key className="w-4 h-4 text-amber-400" />
+              <span>Credenciales</span>
+            </button>
+          )}
+
           {onOpenEditCompany && (
             <button
               onClick={onOpenEditCompany}

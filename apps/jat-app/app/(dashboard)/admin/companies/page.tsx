@@ -103,7 +103,13 @@ export default function CompaniesAdminPage() {
   }, [searchQuery]);
 
   useEffect(() => {
-    fetchCompanies();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchCompanies();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchCompanies]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {

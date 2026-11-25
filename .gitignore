@@ -26,6 +26,7 @@ Thumbs.db
 # Environment variables
 .env
 .env.local
+.env.staging
 .env.development.local
 .env.test.local
 .env.production.local
@@ -34,3 +35,6 @@ Thumbs.db
 *.tsbuildinfo
 .temp/
 *.log
+
+# Local database backup dumps
+apps/jat-app/scratch/backups/*.dump

@@ -23,6 +23,7 @@ export default function DateRangePicker({
 }: DateRangePickerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [activePreset, setActivePreset] = useState<string>(preset);
+  const [prevPreset, setPrevPreset] = useState<string>(preset);
   const [viewDate, setViewDate] = useState<Date>(() => startDate ? parseIsoDateString(startDate) : new Date());
   
   // Transient state for range picking in calendar
@@ -30,9 +31,10 @@ export default function DateRangePicker({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  if (preset !== prevPreset) {
+    setPrevPreset(preset);
     setActivePreset(preset);
-  }, [preset]);
+  }
 
   // Close calendar popover on click outside
   useEffect(() => {

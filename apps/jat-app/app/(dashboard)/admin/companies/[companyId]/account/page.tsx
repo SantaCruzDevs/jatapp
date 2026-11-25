@@ -14,6 +14,12 @@ import {
   AllocatedRideItem
 } from '@/lib/services/company-account';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
+import {
+  getLaPazDateString,
+  getLaPazDayBoundsIso,
+  getLaPazPeriodDateStrings,
+} from '@/lib/reports/dashboard-kpis';
+import CompanyIndicatorsSection from '@/app/(dashboard)/clients/companies/[companyId]/components/CompanyIndicatorsSection';
 import { 
   ArrowLeft,
   CreditCard,
@@ -190,24 +196,27 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
 
     let startIso: string | undefined = undefined;
     let endIso: string | undefined = undefined;
-    const now = new Date();
+    const todayLaPaz = getLaPazDateString(new Date());
 
     if (dateFilter === 'today') {
-      startIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0).toISOString();
-      endIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+      const bounds = getLaPazDayBoundsIso(todayLaPaz, todayLaPaz);
+      startIso = bounds.startIso;
+      endIso = bounds.endIso;
     } else if (dateFilter === 'week') {
       const { startOfWeek, endOfWeek } = getJatOperationalWeek();
       startIso = startOfWeek.toISOString();
       endIso = endOfWeek.toISOString();
     } else if (dateFilter === 'month') {
-      startIso = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0).toISOString();
-      endIso = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).toISOString();
+      const { startStr, endStr } = getLaPazPeriodDateStrings(todayLaPaz, 'month');
+      const bounds = getLaPazDayBoundsIso(startStr, endStr);
+      startIso = bounds.startIso;
+      endIso = bounds.endIso;
     }
 
     try {
       const supabase = createClient();
       const [sumRes, movRes, compRes] = await Promise.all([
-        getCompanyAccountSummary(companyId, startIso, endIso),
+        getCompanyAccountSummary(companyId),
         getCompanyAccountMovements(companyId, startIso, endIso),
         supabase.from('companies').select('email').eq('id', companyId).single(),
       ]);
@@ -226,7 +235,13 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
   }, [companyId, dateFilter]);
 
   useEffect(() => {
-    loadAccountData();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadAccountData();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadAccountData]);
 
   // Open Payment Allocations Detail Modal
@@ -497,6 +512,9 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
                 <p>Ajustes Aplicados: <span className="text-purple-300">Bs. {summary.total_adjustments.toFixed(2)}</span></p>
               </div>
             </div>
+
+            {/* 3 Interactive Summary Cards */}
+            <CompanyIndicatorsSection companyId={companyId} summary={summary} />
 
             {/* CHRONOLOGICAL MOVEMENTS TABLE (PRINTABLE FORM) */}
             <div className="bg-white text-slate-900 rounded-2xl border border-slate-200 overflow-hidden shadow-xl print:shadow-none print:border-none print:rounded-none">

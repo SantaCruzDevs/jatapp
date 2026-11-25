@@ -4,6 +4,17 @@ import { createClient } from '@/lib/supabase/client';
 import { calculateTaxSurcharge } from './company-account';
 import { CompanyTaxMode } from '@/types/database.types';
 import { formatTicketCode } from './tickets';
+import {
+  buildCompanyIndicatorDetails,
+  computeCorporateStatementReconciliation,
+  CorporateAdjustmentInput,
+  CorporatePaymentInput,
+  CorporateRideInput,
+  fetchPaginatedRows,
+  getLaPazDateString,
+  getLaPazDayBoundsIso,
+  getLaPazPeriodDateStrings,
+} from '@/lib/reports/dashboard-kpis';
 
 export interface StatementTicketItem {
   ride_id: string;
@@ -29,7 +40,13 @@ export interface StatementSummaryData {
   total_charges: number;
   total_applied: number;
   total_pending: number;
-  overpayment_credit: number;
+  overpayment_credit: number; // Saldo a favor real (solo si saldo consolidado < 0)
+  // Campos de conciliación del período
+  opening_balance: number;
+  period_charges: number;
+  period_adjustments: number;
+  period_payments: number;
+  closing_balance: number;
 }
 
 export interface StatementCompanyData {
@@ -48,7 +65,9 @@ export interface CorporateStatementPayload {
 }
 
 /**
- * Fetches pending tickets and calculates financial summary for a company statement.
+ * Fetches pending tickets and calculates full reconciled financial statement for a company.
+ * Uses America/La_Paz bounds, paginated batch queries, and exact reconciliation:
+ *   opening_balance + period_charges + period_adjustments - period_payments === closing_balance
  */
 export async function getPendingStatementData(
   companyId: string,
@@ -70,194 +89,199 @@ export async function getPendingStatementData(
       return { payload: null, error: new Error('Empresa no encontrada.') };
     }
 
-    // 2. Fetch completed ticket rides not in closed settlements
-    let ridesQuery = supabase
-      .from('rides')
-      .select(`
-        id,
-        ride_code,
-        requester_person,
-        pickup_address,
-        destination_address,
-        total_fare,
-        created_at,
-        status,
-        payment_method,
-        driver:drivers (
-          movil_number
-        )
-      `)
-      .eq('company_id', companyId)
-      .eq('status', 'completed')
-      .ilike('payment_method', 'Ticket')
-      .order('created_at', { ascending: true });
+    // 2. Resolve America/La_Paz bounds
+    let startIso: string | undefined;
+    let endIso: string | undefined;
+    const todayLaPaz = getLaPazDateString(new Date());
 
     if (periodFilter === 'current_month') {
-      const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-      ridesQuery = ridesQuery.gte('created_at', startOfMonth);
+      const { startStr, endStr } = getLaPazPeriodDateStrings(todayLaPaz, 'month');
+      const bounds = getLaPazDayBoundsIso(startStr, endStr);
+      startIso = bounds.startIso;
+      endIso = bounds.endIso;
     } else if (periodFilter === 'last_month') {
-      const now = new Date();
-      const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString();
-      const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59).toISOString();
-      ridesQuery = ridesQuery.gte('created_at', startOfLastMonth).lte('created_at', endOfLastMonth);
+      const y = Number(todayLaPaz.slice(0, 4));
+      const m = Number(todayLaPaz.slice(5, 7));
+      const prevY = m === 1 ? y - 1 : y;
+      const prevM = m === 1 ? 12 : m - 1;
+      const prevRef = `${prevY}-${String(prevM).padStart(2, '0')}-01`;
+      const { startStr, endStr } = getLaPazPeriodDateStrings(prevRef, 'month');
+      const bounds = getLaPazDayBoundsIso(startStr, endStr);
+      startIso = bounds.startIso;
+      endIso = bounds.endIso;
     } else if (periodFilter === 'custom' && customStart && customEnd) {
-      ridesQuery = ridesQuery.gte('created_at', customStart).lte('created_at', customEnd);
+      const sStr = customStart.slice(0, 10);
+      const eStr = customEnd.slice(0, 10);
+      const bounds = getLaPazDayBoundsIso(sStr, eStr);
+      startIso = bounds.startIso;
+      endIso = bounds.endIso;
     }
 
-    const { data: rides, error: ridesErr } = await ridesQuery;
-    if (ridesErr) {
-      return { payload: null, error: new Error(`Error al consultar carreras: ${ridesErr.message}`) };
+    interface RawStatementRide {
+      id: string;
+      ride_code: string;
+      requester_person?: string | null;
+      pickup_address?: string | null;
+      destination_address?: string | null;
+      total_fare: number | string | null;
+      created_at: string;
+      status: string;
+      payment_method: string;
+      driver?: { movil_number?: number } | { movil_number?: number }[] | null;
     }
 
-    if (!rides || rides.length === 0) {
-      // Check overpayment credit balance
-      const overpaymentCredit = await fetchOverpaymentCredit(supabase, companyId);
+    // 3. Fetch all completed Ticket rides, payments, and adjustments in paginated batches
+    const [ridesRes, paymentsRes, adjustmentsRes] = await Promise.all([
+      fetchPaginatedRows<RawStatementRide>(async (from, to) => {
+        const res = await supabase
+          .from('rides')
+          .select(`
+            id,
+            ride_code,
+            requester_person,
+            pickup_address,
+            destination_address,
+            total_fare,
+            created_at,
+            status,
+            payment_method,
+            driver:drivers (
+              movil_number
+            )
+          `)
+          .eq('company_id', companyId)
+          .eq('status', 'completed')
+          .ilike('payment_method', 'Ticket')
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to);
+        return { data: (res.data as RawStatementRide[] | null) ?? null, error: res.error };
+      }),
+      fetchPaginatedRows<CorporatePaymentInput>(async (from, to) => {
+        const res = await supabase
+          .from('company_payments')
+          .select('id, amount, applied_amount, overpayment_amount, payment_date, payment_method, reference_number, notes, payment_status')
+          .eq('company_id', companyId)
+          .order('id', { ascending: true })
+          .range(from, to);
+        return { data: (res.data as CorporatePaymentInput[] | null) ?? null, error: res.error };
+      }),
+      fetchPaginatedRows<CorporateAdjustmentInput>(async (from, to) => {
+        const res = await supabase
+          .from('company_adjustments')
+          .select('id, amount, adjustment_type, adjustment_status, reason, created_at')
+          .eq('company_id', companyId)
+          .order('id', { ascending: true })
+          .range(from, to);
+        return { data: (res.data as CorporateAdjustmentInput[] | null) ?? null, error: res.error };
+      }),
+    ]);
 
-      const emptyTax = calculateTaxSurcharge(0, (company.tax_mode as CompanyTaxMode) || 'SIN_FACTURA');
-      return {
-        payload: {
-          company: {
-            id: company.id,
-            business_name: company.business_name,
-            nit: company.nit || 'Sin NIT',
-          },
-          summary: {
-            total_pending_tickets: 0,
-            subtotal_base: 0,
-            tax_mode: emptyTax.tax_mode,
-            tax_rate_label: emptyTax.tax_rate_label,
-            tax_amount: 0,
-            total_charges: 0,
-            total_applied: 0,
-            total_pending: 0,
-            overpayment_credit: overpaymentCredit,
-          },
-          tickets: [],
-          period_label: formatPeriodLabel(periodFilter, customStart, customEnd),
-          generation_date: new Date().toLocaleString('es-BO'),
-        },
-        error: null,
-      };
+    if (ridesRes.error || !ridesRes.data) {
+      return { payload: null, error: ridesRes.error || new Error('Error al consultar carreras.') };
+    }
+    if (paymentsRes.error || !paymentsRes.data) {
+      return { payload: null, error: paymentsRes.error || new Error('Error al consultar pagos.') };
+    }
+    if (adjustmentsRes.error || !adjustmentsRes.data) {
+      return { payload: null, error: adjustmentsRes.error || new Error('Error al consultar ajustes.') };
     }
 
-    // 3. Exclude rides that belong to closed company settlements
-    const rideIds = rides.map((r) => r.id);
-    const { data: settledItems } = await supabase
-      .from('company_settlement_items')
-      .select('ride_id')
-      .in('ride_id', rideIds);
+    const taxMode = ((company.tax_mode as CompanyTaxMode) || 'SIN_FACTURA') as CompanyTaxMode;
+    const endMs = endIso ? new Date(endIso).getTime() : null;
 
-    const settledRideIds = new Set((settledItems || []).map((i) => i.ride_id));
-    const eligibleRides = rides.filter((r) => !settledRideIds.has(r.id));
-
-    if (eligibleRides.length === 0) {
-      const overpaymentCredit = await fetchOverpaymentCredit(supabase, companyId);
-      const emptyTax = calculateTaxSurcharge(0, (company.tax_mode as CompanyTaxMode) || 'SIN_FACTURA');
-      return {
-        payload: {
-          company: {
-            id: company.id,
-            business_name: company.business_name,
-            nit: company.nit || 'Sin NIT',
-          },
-          summary: {
-            total_pending_tickets: 0,
-            subtotal_base: 0,
-            tax_mode: emptyTax.tax_mode,
-            tax_rate_label: emptyTax.tax_rate_label,
-            tax_amount: 0,
-            total_charges: 0,
-            total_applied: 0,
-            total_pending: 0,
-            overpayment_credit: overpaymentCredit,
-          },
-          tickets: [],
-          period_label: formatPeriodLabel(periodFilter, customStart, customEnd),
-          generation_date: new Date().toLocaleString('es-BO'),
-        },
-        error: null,
-      };
-    }
-
-    // 4. Fetch corporate ticket codes
-    const eligibleIds = eligibleRides.map((r) => r.id);
-    const { data: corpTickets } = await supabase
-      .from('corporate_tickets')
-      .select('ride_id, ticket_code')
-      .in('ride_id', eligibleIds);
-
+    // Fetch corporate ticket codes & payment allocations in batches
+    const allRideIds = ridesRes.data.map((r) => r.id);
     const ticketMap = new Map<string, string>();
-    (corpTickets || []).forEach((ct) => {
-      ticketMap.set(ct.ride_id, ct.ticket_code);
-    });
+    const allocationsList: { ride_id: string; payment_id: string; amount_applied: number | string }[] = [];
 
-    // 5. Fetch payment allocations
-    const { data: allocs } = await supabase
-      .from('company_payment_allocations')
-      .select('ride_id, amount_applied')
-      .in('ride_id', eligibleIds);
-
-    const allocMap = new Map<string, number>();
-    (allocs || []).forEach((a) => {
-      const current = allocMap.get(a.ride_id) || 0;
-      allocMap.set(a.ride_id, current + Number(a.amount_applied));
-    });
-
-    // 6. Build ticket list and filter out fully paid (pending <= 0)
-    const tickets: StatementTicketItem[] = [];
-    let totalCharges = 0;
-    let totalApplied = 0;
-    let totalPending = 0;
-
-    for (const r of eligibleRides) {
-      const fare = Number(r.total_fare || 0);
-      const applied = allocMap.get(r.id) || 0;
-      const pending = Math.max(0, fare - applied);
-
-      if (pending > 0) {
-        const origin = (r.pickup_address || '').trim() || 'No registrado';
-        const destination = (r.destination_address || '').trim() || 'No registrado';
-        const route = `${origin} → ${destination}`;
-        const ticketCode = formatTicketCode(r.ride_code, ticketMap.get(r.id));
-
-        const driverObj = r.driver as unknown as { movil_number?: number } | { movil_number?: number }[] | null;
-        const movil = Array.isArray(driverObj)
-          ? driverObj[0]?.movil_number
-          : driverObj?.movil_number;
-
-        const dateFormatted = new Date(r.created_at).toLocaleDateString('es-BO', {
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
-        });
-
-        tickets.push({
-          ride_id: r.id,
-          ticket_code: ticketCode,
-          ride_code: r.ride_code,
-          date_formatted: dateFormatted,
-          requester_person: r.requester_person || 'Solicitante general',
-          origin,
-          destination,
-          route,
-          movil_number: movil ? `${movil}` : '—',
-          total_fare: fare,
-          amount_applied: applied,
-          pending_amount: pending,
-        });
-
-        totalCharges += fare;
-        totalApplied += applied;
-        totalPending += pending;
-      }
+    for (let i = 0; i < allRideIds.length; i += 500) {
+      const chunk = allRideIds.slice(i, i + 500);
+      const [ctRes, alRes] = await Promise.all([
+        supabase.from('corporate_tickets').select('ride_id, ticket_code').in('ride_id', chunk),
+        supabase.from('company_payment_allocations').select('ride_id, payment_id, amount_applied').in('ride_id', chunk),
+      ]);
+      if (ctRes.error) return { payload: null, error: new Error(ctRes.error.message) };
+      if (alRes.error) return { payload: null, error: new Error(alRes.error.message) };
+      (ctRes.data || []).forEach((ct) => ticketMap.set(ct.ride_id, ct.ticket_code));
+      (alRes.data || []).forEach((al) => allocationsList.push(al));
     }
 
-    const overpaymentCredit = await fetchOverpaymentCredit(supabase, companyId);
-    const subtotalBase = totalCharges;
-    const taxBreakdown = calculateTaxSurcharge(subtotalBase, (company.tax_mode as CompanyTaxMode) || 'SIN_FACTURA');
-    const finalTotalCharges = taxBreakdown.total_with_tax;
-    const finalTotalPending = Math.max(0, finalTotalCharges - totalApplied);
+    const normalizedRides: CorporateRideInput[] = ridesRes.data.map((r) => {
+      const driverObj = Array.isArray(r.driver) ? r.driver[0] : r.driver;
+      return {
+        id: r.id,
+        ride_code: r.ride_code,
+        ticket_code: formatTicketCode(r.ride_code, ticketMap.get(r.id)),
+        requester_person: r.requester_person,
+        pickup_address: r.pickup_address,
+        destination_address: r.destination_address,
+        movil_number: driverObj?.movil_number ?? null,
+        total_fare: r.total_fare,
+        status: r.status,
+        payment_method: r.payment_method,
+        created_at: r.created_at,
+      };
+    });
+
+    // 4. Period reconciliation (opening + period_charges + period_adjustments - period_payments = closing)
+    const recon = computeCorporateStatementReconciliation(
+      taxMode,
+      normalizedRides,
+      paymentsRes.data,
+      adjustmentsRes.data,
+      startIso,
+      endIso
+    );
+
+    // 5. Pending tickets detail up to cutoff (endIso)
+    const ridesUpToCutoff = endMs !== null
+      ? normalizedRides.filter((r) => new Date(r.created_at).getTime() <= endMs)
+      : normalizedRides;
+    const paymentsUpToCutoff = endMs !== null
+      ? paymentsRes.data.filter((p) => new Date(p.payment_date).getTime() <= endMs)
+      : paymentsRes.data;
+    const adjustmentsUpToCutoff = endMs !== null
+      ? adjustmentsRes.data.filter((a) => new Date(a.created_at).getTime() <= endMs)
+      : adjustmentsRes.data;
+
+    const details = buildCompanyIndicatorDetails(
+      taxMode,
+      ridesUpToCutoff,
+      paymentsUpToCutoff,
+      adjustmentsUpToCutoff,
+      allocationsList
+    );
+
+    const rideLookup = new Map(ridesUpToCutoff.map((r) => [r.id, r]));
+    const tickets: StatementTicketItem[] = details.pending_debt_items.map((pt) => {
+      const orig = rideLookup.get(pt.ride_id);
+      const origin = (orig?.pickup_address || '').trim() || 'No registrado';
+      const destination = (orig?.destination_address || '').trim() || 'No registrado';
+      const dateFormatted = new Date(pt.date).toLocaleDateString('es-BO', {
+        timeZone: 'America/La_Paz',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      return {
+        ride_id: pt.ride_id,
+        ticket_code: pt.ticket_code,
+        ride_code: orig?.ride_code || pt.ticket_code,
+        date_formatted: dateFormatted,
+        requester_person: orig?.requester_person || 'Solicitante general',
+        origin,
+        destination,
+        route: `${origin} → ${destination}`,
+        movil_number: orig?.movil_number ? `${orig.movil_number}` : '—',
+        total_fare: Number(orig?.total_fare || 0),
+        amount_applied: pt.applied_amount,
+        pending_amount: pt.pending_amount,
+      };
+    });
+
+    const periodTaxBreakdown = calculateTaxSurcharge(recon.period_charges_base, taxMode);
+    const totalAppliedOnPending = details.pending_debt_items.reduce((s, t) => s + t.applied_amount, 0);
 
     return {
       payload: {
@@ -268,38 +292,29 @@ export async function getPendingStatementData(
         },
         summary: {
           total_pending_tickets: tickets.length,
-          subtotal_base: subtotalBase,
-          tax_mode: taxBreakdown.tax_mode,
-          tax_rate_label: taxBreakdown.tax_rate_label,
-          tax_amount: taxBreakdown.tax_amount,
-          total_charges: finalTotalCharges,
-          total_applied: totalApplied,
-          total_pending: finalTotalPending,
-          overpayment_credit: overpaymentCredit,
+          subtotal_base: recon.period_charges_base,
+          tax_mode: taxMode,
+          tax_rate_label: periodTaxBreakdown.tax_rate_label,
+          tax_amount: recon.period_charges_tax,
+          total_charges: recon.period_charges_total,
+          total_applied: Number(totalAppliedOnPending.toFixed(2)),
+          total_pending: recon.final_pending_debt,
+          overpayment_credit: recon.credit_balance,
+          opening_balance: recon.opening_balance,
+          period_charges: recon.period_charges_total,
+          period_adjustments: recon.period_adjustments,
+          period_payments: recon.period_payments,
+          closing_balance: recon.closing_balance,
         },
         tickets,
         period_label: formatPeriodLabel(periodFilter, customStart, customEnd),
-        generation_date: new Date().toLocaleString('es-BO'),
+        generation_date: new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       },
       error: null,
     };
   } catch (err: unknown) {
     return { payload: null, error: (err as Error) };
   }
-}
-
-/**
- * Fetches company overpayment credit balance
- */
-async function fetchOverpaymentCredit(supabase: ReturnType<typeof createClient>, companyId: string): Promise<number> {
-  const { data } = await supabase
-    .from('company_payments')
-    .select('overpayment_amount')
-    .eq('company_id', companyId)
-    .eq('payment_status', 'unreconciled_overpayment');
-
-  if (!data || data.length === 0) return 0;
-  return data.reduce((sum, item) => sum + Number(item.overpayment_amount || 0), 0);
 }
 
 function formatPeriodLabel(
@@ -427,7 +442,7 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
   doc.setTextColor(255, 255, 255);
   doc.text(`Bs. ${payload.summary.tax_amount.toFixed(2)}`, marginX + colW * 2 + 4, 80);
 
-  // Card 4: Saldo Pendiente (Total Cargos: Base + Impuesto)
+  // Card 4: Saldo Pendiente Actual (deuda neta consolidada)
   doc.setFontSize(7);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(253, 222, 18);
@@ -435,7 +450,7 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
   doc.setFontSize(12);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(253, 222, 18);
-  doc.text(`Bs. ${payload.summary.total_charges.toFixed(2)}`, marginX + colW * 3 + 4, 80);
+  doc.text(`Bs. ${payload.summary.total_pending.toFixed(2)}`, marginX + colW * 3 + 4, 80);
 
   // Card 5 (Optional): Saldo a favor
   if (payload.summary.overpayment_credit > 0) {
@@ -449,9 +464,9 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
     doc.text(`Bs. ${payload.summary.overpayment_credit.toFixed(2)}`, marginX + colW * 4 + 4, 80);
   }
 
-  // Table Data Preparation: Fecha, Nº Ticket, Nº Móvil, Origen, Destino, Monto
+  // Table Data Preparation: Fecha, Nº Ticket, Nº Móvil, Origen, Destino, Saldo Pendiente
   const tableHead = [
-    ['Fecha', 'Nº Ticket', 'Nº Móvil', 'Origen', 'Destino', 'Monto'],
+    ['Fecha', 'Nº Ticket', 'Nº Móvil', 'Origen', 'Destino', 'Pendiente'],
   ];
 
   const tableBody = payload.tickets.map((t) => [
@@ -460,7 +475,7 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
     t.movil_number,
     t.origin,
     t.destination,
-    `Bs. ${t.total_fare.toFixed(2)}`,
+    `Bs. ${t.pending_amount.toFixed(2)}`,
   ]);
 
   if (tableBody.length === 0) {
@@ -537,14 +552,12 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
     finalY = 35;
   }
 
-  // Final Financial Summary Box (Positioned on the Right)
-  const summaryBoxWidth = 86;
+  // Final Financial Summary Box (Conciliación del Período)
+  const summaryBoxWidth = 94;
   const summaryBoxX = rightX - summaryBoxWidth;
   const summaryBoxY = finalY + 6;
-  const hasTax = payload.summary.tax_mode && payload.summary.tax_mode !== 'SIN_FACTURA';
-  const boxHeight = hasTax
-    ? (payload.summary.total_applied > 0 ? 36 : 30)
-    : (payload.summary.total_applied > 0 ? 30 : 24);
+  const lineCount = 5 + (payload.summary.overpayment_credit > 0 ? 1 : 0);
+  const boxHeight = lineCount * 5.5 + 7;
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
@@ -555,41 +568,36 @@ export function generateCorporateStatementPDF(payload: CorporateStatementPayload
   doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
 
   let currY = summaryBoxY + 5.5;
-  doc.text('TOTAL SERVICIOS:', summaryBoxX + 4, currY);
-  doc.text(`Bs. ${payload.summary.subtotal_base.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
-
-  if (payload.summary.tax_mode === 'IVA_13') {
-    currY += 5.5;
-    doc.text('IVA (13%):', summaryBoxX + 4, currY);
-    doc.text(`Bs. ${payload.summary.tax_amount.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
-  } else if (payload.summary.tax_mode === 'EFECTIVA_14_94') {
-    currY += 5.5;
-    doc.text('IMPUESTO EFECTIVO (14.94%):', summaryBoxX + 4, currY);
-    doc.text(`Bs. ${payload.summary.tax_amount.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
-  } else if (payload.summary.tax_mode === 'SIN_FACTURA') {
-    currY += 5.5;
-    doc.text('Sin impuesto (0%):', summaryBoxX + 4, currY);
-    doc.text(`Bs. 0.00`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
-  }
+  doc.text('SALDO INICIAL:', summaryBoxX + 4, currY);
+  doc.text(`Bs. ${payload.summary.opening_balance.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
 
   currY += 5.5;
-  doc.setFont('helvetica', 'bold');
-  doc.text('TOTAL CARGOS:', summaryBoxX + 4, currY);
-  doc.text(`Bs. ${payload.summary.total_charges.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
+  doc.text('CARGOS DEL PERÍODO (c/Imp.):', summaryBoxX + 4, currY);
+  doc.text(`+ Bs. ${payload.summary.period_charges.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
 
-  if (payload.summary.total_applied > 0) {
-    currY += 5.5;
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(16, 185, 129); // Emerald
-    doc.text('PAGOS APLICADOS (-):', summaryBoxX + 4, currY);
-    doc.text(`Bs. ${payload.summary.total_applied.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
-  }
+  currY += 5.5;
+  doc.text('AJUSTES / NOTAS:', summaryBoxX + 4, currY);
+  const adjPrefix = payload.summary.period_adjustments >= 0 ? '+ ' : '- ';
+  doc.text(`${adjPrefix}Bs. ${Math.abs(payload.summary.period_adjustments).toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
+
+  currY += 5.5;
+  doc.setTextColor(16, 185, 129); // Emerald
+  doc.text('PAGOS DEL PERÍODO (-):', summaryBoxX + 4, currY);
+  doc.text(`- Bs. ${payload.summary.period_payments.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
 
   currY += 5.5;
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(roseColor[0], roseColor[1], roseColor[2]); // Rose
-  doc.text('SALDO PENDIENTE:', summaryBoxX + 4, currY);
+  doc.text('SALDO FINAL PENDIENTE:', summaryBoxX + 4, currY);
   doc.text(`Bs. ${payload.summary.total_pending.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
+
+  if (payload.summary.overpayment_credit > 0) {
+    currY += 5.5;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(2, 132, 199);
+    doc.text('SALDO A FAVOR REAL:', summaryBoxX + 4, currY);
+    doc.text(`Bs. ${payload.summary.overpayment_credit.toFixed(2)}`, summaryBoxX + summaryBoxWidth - 4, currY, { align: 'right' });
+  }
 
   // Signature and Administrative Footer Section
   const signatureY = summaryBoxY + boxHeight + 15;

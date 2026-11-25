@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getDigitalTicketByCode, formatPaymentMethodLabel } from '@/lib/services/tickets';
+import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
 
 export async function POST(req: Request) {
   try {
@@ -9,6 +10,24 @@ export async function POST(req: Request) {
 
     if (!authData.user) {
       return NextResponse.json({ success: false, error: 'No autorizado.' }, { status: 401 });
+    }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', authData.user.id)
+      .single();
+
+    if (!profile?.role || !['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(profile.role)) {
+      return NextResponse.json(
+        { success: false, error: 'Permiso denegado: Solo personal operativo autorizado puede enviar comprobantes.' },
+        { status: 403 }
+      );
+    }
+
+    const pwdCheck = await assertPasswordChangeNotRequired(authData.user.id, supabase);
+    if (pwdCheck.blocked) {
+      return NextResponse.json({ success: false, error: pwdCheck.error }, { status: 403 });
     }
 
     const body = await req.json();

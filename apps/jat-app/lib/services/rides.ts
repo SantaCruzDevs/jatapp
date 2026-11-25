@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/client';
 import { Ride, RideStatus, RidePriority, PaymentMethod } from '@/types/database.types';
 import { addTimelineEvent } from './ride-timeline';
 import { updateDriverStatus } from './drivers';
+import { fetchPaginatedRows } from '@/lib/reports/dashboard-kpis';
 
 export interface RideWithDetails extends Ride {
   assigned_at?: string | null;
@@ -153,19 +154,51 @@ export async function createRide(params: {
   observations?: string | null;
   cargo_description?: string | null;
 }): Promise<{ ride: Ride | null; error: Error | null }> {
+  const cleanCargo = params.cargo_description?.trim() || '';
+  const cleanObs = params.observations?.trim() || '';
+
+  if (!cleanCargo) {
+    return {
+      ride: null,
+      error: new Error('El campo "¿Qué lleva? / Contenido o carga" es obligatorio y no puede estar vacío.'),
+    };
+  }
+
+  if (!cleanObs) {
+    return {
+      ride: null,
+      error: new Error('El campo "Persona que recibe e instrucciones de entrega" es obligatorio y no puede estar vacío.'),
+    };
+  }
+
   const supabase = createClient();
 
   const { data: authData } = await supabase.auth.getUser();
   const userId = authData.user?.id || null;
 
-  // Fetch official atomic server-side ride code from PostgreSQL (JAT-YYMM-NNNNNN)
-  const { data: serverRideCode, error: rpcError } = await supabase.rpc('generate_next_ride_code');
-  if (rpcError) {
-    console.error('Error generating official ride code from PostgreSQL:', rpcError);
+  // Fetch official atomic server-side ride code from PostgreSQL (SJ-YYMM-NNNNNN / TK-YYMM-NNNNNN)
+  const { data: serverRideCode, error: rpcError } = await supabase.rpc('generate_next_ride_code', {
+    p_payment_method: params.payment_method,
+  });
+
+  if (rpcError || !serverRideCode || typeof serverRideCode !== 'string' || serverRideCode.trim() === '') {
+    const errorDetails = {
+      message: rpcError?.message || 'No se recibió un correlativo válido desde PostgreSQL',
+      code: rpcError?.code || 'RPC_NO_CODE',
+      details: rpcError?.details || null,
+      hint: rpcError?.hint || null,
+    };
+    console.error('Error al generar correlativo oficial de carrera desde PostgreSQL:', errorDetails);
+    return {
+      ride: null,
+      error: new Error(
+        `No se pudo generar el código oficial de la carrera (${errorDetails.message}). Por favor intente nuevamente.`
+      ),
+    };
   }
 
   const ridePayload = {
-    ride_code: serverRideCode || undefined,
+    ride_code: serverRideCode,
     customer_id: params.customer_id || null,
     company_id: params.company_id || null,
     requester_company: params.requester_company.trim() || 'Particular',
@@ -180,8 +213,8 @@ export async function createRide(params: {
     priority: params.priority || 'high',
     driver_id: null,
     payment_method: params.payment_method,
-    observations: params.observations?.trim() || null,
-    cargo_description: params.cargo_description?.trim() || null,
+    observations: cleanObs,
+    cargo_description: cleanCargo,
     created_by: userId,
   };
 
@@ -271,7 +304,8 @@ export async function updateRideStatus(
 }
 
 /**
- * Driver requests a surcharge for an active ride. Sets surcharge_status to 'pending'.
+ * Driver requests a surcharge for an active ride via canonical atomic RPC request_ride_surcharge_atomic.
+ * Sets surcharge_status to 'pending' and registers timeline audit event atomically in PostgreSQL.
  */
 export async function requestSurcharge(
   rideId: string,
@@ -279,8 +313,6 @@ export async function requestSurcharge(
   reason: string
 ): Promise<{ error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
 
   if (!amount || amount <= 0) {
     return { error: new Error('El monto del sobrecargo debe ser mayor a 0.') };
@@ -289,43 +321,22 @@ export async function requestSurcharge(
     return { error: new Error('Debe especificar un motivo para el sobrecargo.') };
   }
 
-  const { data: currentRide, error: fetchErr } = await supabase
-    .from('rides')
-    .select('status, surcharge_status')
-    .eq('id', rideId)
-    .single();
-
-  if (fetchErr || !currentRide) {
-    return { error: new Error('La carrera no existe.') };
-  }
-
-  if (currentRide.status === 'completed' || currentRide.status === 'cancelled') {
-    return { error: new Error('No se puede solicitar sobrecargo en una carrera finalizada o cancelada.') };
-  }
-
-  const { error: updateErr } = await supabase
-    .from('rides')
-    .update({
-      surcharge_amount: amount,
-      surcharge_reason: reason.trim(),
-      surcharge_status: 'pending',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', rideId);
-
-  if (updateErr) {
-    console.error('Error requesting surcharge:', updateErr);
-    return { error: new Error(updateErr.message) };
-  }
-
-  await addTimelineEvent({
-    ride_id: rideId,
-    status_from: currentRide.status,
-    status_to: currentRide.status,
-    event_title: 'Sobrecargo Solicitado',
-    event_description: `Solicitado sobrecargo de Bs. ${amount.toFixed(2)} — Motivo: ${reason.trim()}`,
-    actor_id: userId,
+  const { data, error: rpcErr } = await supabase.rpc('request_ride_surcharge_atomic', {
+    p_ride_id: rideId,
+    p_amount: amount,
+    p_reason: reason.trim(),
   });
+
+  if (rpcErr) {
+    console.error('Error in request_ride_surcharge_atomic RPC:', rpcErr);
+    return { error: new Error(rpcErr.message) };
+  }
+
+  const result = data as { success?: boolean; error?: string; message?: string } | null;
+
+  if (result && result.success === false) {
+    return { error: new Error(result.error || 'No se pudo registrar la solicitud de sobrecargo.') };
+  }
 
   return { error: null };
 }
@@ -485,6 +496,7 @@ export async function reassignRideDriver(
 
 /**
  * Fetches structured ride reassignments with full joined details for management reporting.
+ * Uses paginated batching to avoid PostgREST's 1,000-row limit (especially for "Todo el historial").
  */
 export async function getRideReassignments(params?: {
   dateRange?: string;
@@ -494,65 +506,97 @@ export async function getRideReassignments(params?: {
 }): Promise<{ data: any[] | null; error: Error | null }> {
   try {
     const supabase = createClient();
-    let query = supabase
-      .from('ride_reassignments')
-      .select(`
-        id,
-        ride_id,
-        previous_driver_id,
-        previous_movil_number,
-        new_driver_id,
-        new_movil_number,
-        reason_category,
-        reason_detail,
-        reassigned_by,
-        created_at,
-        ride:rides (
+
+    const res = await fetchPaginatedRows<{ id: string }>(async (from, to) => {
+      let query = supabase
+        .from('ride_reassignments')
+        .select(`
           id,
-          ride_code,
-          requester_person,
-          requester_company,
-          status,
-          total_fare
-        ),
-        previous_driver:drivers!ride_reassignments_previous_driver_id_fkey (
-          id,
-          movil_number,
-          profile:profiles (
-            full_name
+          ride_id,
+          previous_driver_id,
+          previous_movil_number,
+          new_driver_id,
+          new_movil_number,
+          reason_category,
+          reason_detail,
+          reassigned_by,
+          created_at,
+          ride:rides (
+            id,
+            ride_code,
+            requester_person,
+            requester_company,
+            status,
+            total_fare
+          ),
+          previous_driver:drivers!ride_reassignments_previous_driver_id_fkey (
+            id,
+            movil_number,
+            profile:profiles (
+              full_name
+            )
+          ),
+          new_driver:drivers!ride_reassignments_new_driver_id_fkey (
+            id,
+            movil_number,
+            profile:profiles (
+              full_name
+            )
+          ),
+          reassigned_by_profile:profiles!ride_reassignments_reassigned_by_fkey (
+            id,
+            full_name,
+            role
           )
-        ),
-        new_driver:drivers!ride_reassignments_new_driver_id_fkey (
-          id,
-          movil_number,
-          profile:profiles (
-            full_name
-          )
-        ),
-        reassigned_by_profile:profiles!ride_reassignments_reassigned_by_fkey (
-          id,
-          full_name,
-          role
-        )
-      `)
-      .order('created_at', { ascending: false });
+        `)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true });
 
-    if (params?.startDate) {
-      query = query.gte('created_at', params.startDate);
-    }
-    if (params?.endDate) {
-      query = query.lte('created_at', params.endDate);
+      if (params?.startDate) {
+        query = query.gte('created_at', params.startDate);
+      }
+      if (params?.endDate) {
+        query = query.lte('created_at', params.endDate);
+      }
+
+      const { data, error } = await query.range(from, to);
+      return { data: (data as { id: string }[] | null) ?? null, error };
+    });
+
+    if (res.error || !res.data) {
+      console.error('Error fetching ride reassignments:', res.error);
+      return { data: null, error: res.error || new Error('Error al consultar reasignaciones.') };
     }
 
-    const { data, error } = await query;
-    if (error) {
-      console.error('Error fetching ride reassignments:', error);
-      return { data: null, error: new Error(error.message) };
-    }
-
-    return { data, error: null };
+    return { data: res.data, error: null };
   } catch (err: unknown) {
     const error = err as Error;
     return { data: null, error };
+  }
+}
+
+/**
+ * Invokes the atomic RPC confirm_ride_fare_atomic to confirm a pending fare.
+ */
+export async function confirmRideFare(
+  rideId: string,
+  newFare: number
+): Promise<{ success: boolean; error?: string; ride_code?: string; total_fare?: number; initial_fare?: number }> {
+  try {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc('confirm_ride_fare_atomic', {
+      p_ride_id: rideId,
+      p_new_fare: newFare
+    });
+
+    if (error) {
+      console.error('Error invoking confirm_ride_fare_atomic:', error);
+      return { success: false, error: error.message };
+    }
+
+    return data as { success: boolean; error?: string; ride_code?: string; total_fare?: number; initial_fare?: number };
+  } catch (err: any) {
+    console.error('Unexpected error in confirmRideFare:', err);
+    return { success: false, error: err?.message || 'Error inesperado al confirmar la tarifa' };
   }
 }

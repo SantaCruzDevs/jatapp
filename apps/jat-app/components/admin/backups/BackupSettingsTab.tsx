@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Settings, Save, Loader2, CheckCircle2, AlertCircle, ShieldAlert, Clock, Calendar, Lock } from 'lucide-react';
+import Link from 'next/link';
+import { Settings, Save, Loader2, CheckCircle2, AlertCircle, ShieldAlert, Clock, Calendar, Lock, ExternalLink, HardDrive } from 'lucide-react';
 
 interface BackupSettingsTabProps {
   userRole: string;
@@ -40,7 +41,13 @@ export default function BackupSettingsTab({ userRole }: BackupSettingsTabProps) 
   };
 
   useEffect(() => {
-    fetchSettings();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchSettings();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -59,7 +66,6 @@ export default function BackupSettingsTab({ userRole }: BackupSettingsTabProps) 
           BACKUP_SCHEDULER_ENABLED: enabled ? 'true' : 'false',
           BACKUP_SCHEDULER_FREQUENCY: frequency,
           BACKUP_RETENTION_DAYS: retentionDays,
-          ALLOW_ADMIN_BACKUP: allowAdminBackup ? 'true' : 'false',
         }),
       });
 
@@ -69,7 +75,7 @@ export default function BackupSettingsTab({ userRole }: BackupSettingsTabProps) 
         throw new Error(data.error || 'Error al guardar la configuración.');
       }
 
-      setSuccessMsg('Configuración guardada exitosamente.');
+      setSuccessMsg('Configuración del scheduler guardada exitosamente.');
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al guardar los cambios.');
     } finally {
@@ -181,27 +187,32 @@ export default function BackupSettingsTab({ userRole }: BackupSettingsTabProps) 
           </div>
         </div>
 
-        {/* 3. Permiso de Backup para Rol ADMIN */}
+        {/* 3. Panel Informativo: Control de Acceso para Administradores (ADM-02) */}
         <div className="bg-[#0F172A] p-4 rounded-xl border border-slate-800 flex items-center justify-between">
           <div className="space-y-1">
             <h4 className="text-xs font-bold text-white flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-cyan-400" />
-              Permitir Generación de Backups a Rol Administrador (`ALLOW_ADMIN_BACKUP`)
+              <HardDrive className="w-4 h-4 text-cyan-400" />
+              Acceso de Administradores a Backups (`ALLOW_ADMIN_BACKUP`)
             </h4>
             <p className="text-[11px] text-slate-400">
-              Si está deshabilitado, únicamente el rol Soporte puede consultar y generar backups.
+              Estado actual en el sistema:{' '}
+              <span className={`font-bold ${allowAdminBackup ? 'text-emerald-400' : 'text-slate-400'}`}>
+                {allowAdminBackup ? 'ACTIVADO' : 'DESACTIVADO (Exclusivo Soporte)'}
+              </span>
+              . Este parámetro se gestiona de forma centralizada desde{' '}
+              <span className="text-white font-medium">Configuraciones del Sistema</span>.
             </p>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input
-              type="checkbox"
-              disabled={!isSuperAdmin}
-              checked={allowAdminBackup}
-              onChange={(e) => setAllowAdminBackup(e.target.checked)}
-              className="sr-only peer"
-            />
-            <div className="w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
-          </label>
+
+          {isSuperAdmin && (
+            <Link
+              href="/admin/settings"
+              className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-800/60 rounded-lg text-xs font-semibold transition shrink-0 ml-4"
+            >
+              <span>Ir a Ajustes</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          )}
         </div>
 
         {/* Submit Button */}
@@ -220,7 +231,7 @@ export default function BackupSettingsTab({ userRole }: BackupSettingsTabProps) 
               ) : (
                 <>
                   <Save className="w-4 h-4" />
-                  Guardar Configuración
+                  Guardar Configuración del Scheduler
                 </>
               )}
             </button>

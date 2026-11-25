@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { subscribeConnectionStatus, ConnectionState } from '@/lib/offline/status';
 import { getPendingOfflineOperations, OfflineOperation } from '@/lib/offline/db';
 import { syncOfflineOperations } from '@/lib/services/offline-sync';
@@ -17,6 +17,33 @@ export default function OfflineBanner() {
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [syncNotification, setSyncNotification] = useState<string | null>(null);
+
+  const handleTriggerSync = useCallback(async () => {
+    try {
+      const ops = await getPendingOfflineOperations();
+      const unSynced = ops.filter((o) => o.status !== 'SYNCED');
+      if (unSynced.length === 0) return;
+
+      setIsSyncing(true);
+      setSyncNotification(`Sincronizando ${unSynced.length} operaciones almacenadas en contingencia...`);
+
+      const res = await syncOfflineOperations();
+
+      setIsSyncing(false);
+      if (res.synced > 0) {
+        setSyncNotification(`✓ ${res.synced} operaciones sincronizadas correctamente en Supabase.`);
+        setTimeout(() => setSyncNotification(null), 5000);
+      } else if (res.failed > 0) {
+        setSyncNotification(`⚠ Error al sincronizar ${res.failed} operaciones. Reintentando...`);
+        setTimeout(() => setSyncNotification(null), 5000);
+      } else {
+        setSyncNotification(null);
+      }
+    } catch {
+      setIsSyncing(false);
+      setSyncNotification(null);
+    }
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeConnectionStatus((state) => {
@@ -44,34 +71,7 @@ export default function OfflineBanner() {
       unsub();
       clearInterval(interval);
     };
-  }, []);
-
-  const handleTriggerSync = async () => {
-    try {
-      const ops = await getPendingOfflineOperations();
-      const unSynced = ops.filter((o) => o.status !== 'SYNCED');
-      if (unSynced.length === 0) return;
-
-      setIsSyncing(true);
-      setSyncNotification(`Sincronizando ${unSynced.length} operaciones almacenadas en contingencia...`);
-
-      const res = await syncOfflineOperations();
-
-      setIsSyncing(false);
-      if (res.synced > 0) {
-        setSyncNotification(`✓ ${res.synced} operaciones sincronizadas correctamente en Supabase.`);
-        setTimeout(() => setSyncNotification(null), 5000);
-      } else if (res.failed > 0) {
-        setSyncNotification(`⚠ Error al sincronizar ${res.failed} operaciones. Reintentando...`);
-        setTimeout(() => setSyncNotification(null), 5000);
-      } else {
-        setSyncNotification(null);
-      }
-    } catch {
-      setIsSyncing(false);
-      setSyncNotification(null);
-    }
-  };
+  }, [handleTriggerSync]);
 
   if (syncNotification) {
     return (

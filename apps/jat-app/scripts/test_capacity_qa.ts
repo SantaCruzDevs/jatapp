@@ -2,16 +2,22 @@ import { createClient } from '@supabase/supabase-js';
 import * as fs from 'fs';
 import * as path from 'path';
 import ws from 'ws';
+import { assertSafeSupabaseUrl } from '../lib/supabase/env-guard';
 
-const envPath = path.resolve(__dirname, '../.env.local');
+// Original: const envPath = path.resolve(__dirname, '../.env.local'); (apuntaba a Producción; prohibido usar .env.local como fallback en scripts de prueba)
+const envPath = path.resolve(__dirname, '../.env.development.local');
+if (!fs.existsSync(envPath)) {
+  throw new Error('[ENV-GUARD] No existe .env.development.local. Ejecución detenida.');
+}
 const envContent = fs.readFileSync(envPath, 'utf8');
 const env: any = {};
 envContent.split('\n').forEach((line) => {
-  const [k, v] = line.split('=');
-  if (k && v) env[k.trim()] = v.trim();
+  const [k, ...rest] = line.split('=');
+  if (k && rest.length > 0) env[k.trim()] = rest.join('=').trim();
 });
 
-const supabaseUrl = env.NEXT_PUBLIC_SUPABASE_URL!;
+// Original: const supabaseUrl = env.NEXT_PUBLIC_SUPABASE_URL!;
+const supabaseUrl = assertSafeSupabaseUrl(env.NEXT_PUBLIC_SUPABASE_URL, 'scripts/test_capacity_qa');
 const supabaseAnonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const supabaseServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY!;
 

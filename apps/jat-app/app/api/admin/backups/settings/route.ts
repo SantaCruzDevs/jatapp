@@ -1,30 +1,23 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { assertBackupAccess } from '@/lib/services/backup-access';
 
 export async function GET(req: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: authData, error: authErr } = await supabaseServer.auth.getUser();
+    const authResult = await assertBackupAccess();
 
-    if (authErr || !authData.user) {
-      return NextResponse.json({ success: false, error: 'Acceso denegado: Usuario no autenticado.' }, { status: 401 });
+    if (!authResult.authorized) {
+      const statusCode = authResult.role === 'ANONYMOUS' ? 401 : 403;
+      return NextResponse.json(
+        { success: false, error: authResult.error || 'Acceso denegado.' },
+        { status: statusCode }
+      );
     }
 
-    const userId = authData.user.id;
-    const { data: profile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', userId)
-      .single();
-
-    const userRole = profile?.role || 'CLIENT_USER';
-
-    if (userRole !== 'SUPERADMIN' && userRole !== 'ADMIN') {
-      return NextResponse.json({ success: false, error: 'Acceso denegado.' }, { status: 403 });
-    }
-
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/backups/settings') : undefined;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (!supabaseUrl || !serviceRoleKey) {
@@ -63,7 +56,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       settings: settingsMap,
-      userRole,
+      userRole: authResult.role,
     });
   } catch (err: unknown) {
     const errorMsg = (err as Error).message || 'Error del servidor.';
@@ -97,7 +90,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/backups/settings') : undefined;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (!supabaseUrl || !serviceRoleKey) {

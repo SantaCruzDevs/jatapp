@@ -4,12 +4,14 @@ export interface SystemSettings {
   ticketFormat: TicketFormat;
   companyPortalEnabled: boolean;
   preSettlementsEnabled: boolean;
+  allowAdminBackup: boolean;
 }
 
 export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   ticketFormat: 'detailed',
   companyPortalEnabled: false,
   preSettlementsEnabled: false,
+  allowAdminBackup: false,
 };
 
 /**
@@ -31,6 +33,9 @@ export async function getSystemSettings(): Promise<SystemSettings> {
         preSettlementsEnabled: typeof data.preSettlementsEnabled === 'boolean'
           ? data.preSettlementsEnabled
           : DEFAULT_SYSTEM_SETTINGS.preSettlementsEnabled,
+        allowAdminBackup: typeof data.allowAdminBackup === 'boolean'
+          ? data.allowAdminBackup
+          : DEFAULT_SYSTEM_SETTINGS.allowAdminBackup,
       };
     }
   } catch (e) {
@@ -66,6 +71,15 @@ export async function getPreSettlementsEnabled(): Promise<boolean> {
 }
 
 /**
+ * Retrieves ALLOW_ADMIN_BACKUP setting.
+ * Default is FALSE.
+ */
+export async function getAllowAdminBackupSetting(): Promise<boolean> {
+  const settings = await getSystemSettings();
+  return settings.allowAdminBackup;
+}
+
+/**
  * Saves ticket format setting via admin API.
  * Enforces strict authorization (SUPERADMIN / Soporte only).
  */
@@ -87,6 +101,14 @@ export async function saveCompanyPortalSetting(enabled: boolean): Promise<{ succ
  */
 export async function savePreSettlementsSetting(enabled: boolean): Promise<{ success: boolean; error?: string }> {
   return saveSystemSettings({ preSettlementsEnabled: enabled });
+}
+
+/**
+ * Saves ALLOW_ADMIN_BACKUP setting via admin API.
+ * Enforces strict authorization (SUPERADMIN / Soporte only).
+ */
+export async function saveAllowAdminBackupSetting(enabled: boolean): Promise<{ success: boolean; error?: string }> {
+  return saveSystemSettings({ allowAdminBackup: enabled });
 }
 
 /**

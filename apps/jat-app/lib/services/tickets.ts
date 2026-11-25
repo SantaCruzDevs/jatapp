@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/client';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import { Ride, RideStatus, PaymentMethod, SurchargeStatus } from '@/types/database.types';
 import { getOperationalCompanyContract } from './company-contracts';
+import { DriverWithProfile, matchesDriverQuery, normalizeDriverSearchText } from './drivers';
 
 export interface DigitalTicket {
   id: string; // ride_id
@@ -15,9 +16,13 @@ export interface DigitalTicket {
   created_at: string;
   requester_person: string;
   requester_company: string;
+  company_id?: string | null;
+  company_business_name?: string | null;
+  company_trade_name?: string | null;
   company_nit?: string | null;
   company_address?: string | null;
   customer_phone?: string | null;
+  driver_id?: string | null;
   driver_movil?: number | null;
   driver_name?: string | null;
   driver_plate?: string | null;
@@ -188,6 +193,7 @@ export async function getDigitalTickets(params?: {
       company:companies (
         id,
         business_name,
+        trade_name,
         nit,
         address
       )
@@ -312,9 +318,13 @@ export async function getDigitalTickets(params?: {
       created_at: r.created_at,
       requester_person: r.requester_person,
       requester_company: r.requester_company,
+      company_id: r.company_id || r.company?.id || null,
+      company_business_name: r.company?.business_name || null,
+      company_trade_name: r.company?.trade_name || null,
       company_nit: r.company?.nit || null,
       company_address: r.company?.address || null,
       customer_phone: r.customer?.phone || null,
+      driver_id: r.driver_id || r.driver?.id || null,
       driver_movil: r.driver?.movil_number || null,
       driver_name: r.driver?.profile?.full_name || null,
       driver_plate: r.driver?.vehicle_plate || null,
@@ -604,4 +614,99 @@ export async function cancelDigitalTicket(
   }
 
   return { success: true, error: null };
+}
+
+export interface TicketCompanyOption {
+  id: string;
+  business_name: string;
+  trade_name: string | null;
+}
+
+/**
+ * Checks if a company option matches a search query by trade_name or business_name (accent- and case-insensitive).
+ */
+export function matchesCompanyOption(company: TicketCompanyOption, query: string): boolean {
+  const cleanQuery = normalizeDriverSearchText(query);
+  if (!cleanQuery) return true;
+
+  const normalizedTrade = normalizeDriverSearchText(company.trade_name || '');
+  const normalizedBusiness = normalizeDriverSearchText(company.business_name || '');
+  const combined = `${normalizedTrade} ${normalizedBusiness}`.trim();
+
+  if (normalizedTrade.includes(cleanQuery) || normalizedBusiness.includes(cleanQuery)) {
+    return true;
+  }
+
+  const words = cleanQuery.split(/\s+/).filter(Boolean);
+  if (words.length > 1 && words.every((w) => combined.includes(w))) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Filters a DigitalTicket by selectedCompanyId (exact) or partial companyQuery
+ * matching trade_name, business_name, or requester_company (accent- and case-insensitive).
+ */
+export function matchesTicketCompanyFilter(
+  ticket: DigitalTicket,
+  companyQuery: string,
+  selectedCompanyId?: string | null
+): boolean {
+  if (selectedCompanyId) {
+    return ticket.company_id === selectedCompanyId;
+  }
+
+  const cleanQuery = normalizeDriverSearchText(companyQuery);
+  if (!cleanQuery) return true;
+
+  const fields = [
+    normalizeDriverSearchText(ticket.company_trade_name || ''),
+    normalizeDriverSearchText(ticket.company_business_name || ''),
+    normalizeDriverSearchText(ticket.requester_company || ''),
+  ].filter(Boolean);
+
+  if (fields.some((f) => f.includes(cleanQuery))) {
+    return true;
+  }
+
+  const words = cleanQuery.split(/\s+/).filter(Boolean);
+  if (words.length > 1) {
+    const combined = fields.join(' ');
+    if (words.every((w) => combined.includes(w))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Filters a DigitalTicket by selectedDriverId (exact) or partial driverQuery
+ * reusing matchesDriverQuery (ONLY full_name and movil_number; excludes plate, phone, vehicle, zone).
+ */
+export function matchesTicketDriverFilter(
+  ticket: DigitalTicket,
+  driverQuery: string,
+  selectedDriverId?: string | null
+): boolean {
+  if (selectedDriverId) {
+    return ticket.driver_id === selectedDriverId;
+  }
+
+  if (!driverQuery || !driverQuery.trim()) return true;
+  if (ticket.driver_movil == null && !ticket.driver_name) return false;
+
+  return matchesDriverQuery(
+    {
+      movil_number: ticket.driver_movil ?? null,
+      profile: {
+        full_name: ticket.driver_name || '',
+        phone: null,
+        avatar_url: null,
+      },
+    } as DriverWithProfile,
+    driverQuery
+  );
 }

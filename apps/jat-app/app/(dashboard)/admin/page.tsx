@@ -70,7 +70,7 @@ export default async function AdminDashboardPage() {
       description: 'Control de flota, estados operativos, precierres 80/20 y liquidaciones de conductores.',
       href: '/drivers',
       icon: Bike,
-      allowedRoles: ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'],
+      allowedRoles: ['SUPERADMIN', 'ADMIN', 'SUPERVISOR'],
       accentColor: 'bg-[#FDDE12]/10 text-[#FDDE12] border-[#FDDE12]/30',
       borderColor: 'group-hover:border-[#FDDE12]/50',
     },

@@ -137,7 +137,13 @@ export default function CompanyRidesTab({ companyId }: CompanyRidesTabProps) {
   }, [companyId, selectedPeriod, search, currentPage]);
 
   useEffect(() => {
-    loadRides();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadRides();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadRides]);
 
   // Handle Period Selector Change

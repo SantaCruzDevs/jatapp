@@ -1,6 +1,15 @@
 import { createClient } from '@/lib/supabase/client';
 import { Company, CompanyTaxMode } from '@/types/database.types';
 import { formatTicketCode } from '@/lib/services/tickets';
+import {
+  buildCompanyIndicatorDetails,
+  CompanyIndicatorDetails,
+  computeCompanyConsolidatedMetrics,
+  CorporateAdjustmentInput,
+  CorporatePaymentInput,
+  CorporateRideInput,
+  fetchPaginatedRows,
+} from '@/lib/reports/dashboard-kpis';
 
 export type MovementType = 'PAGO' | 'AJUSTE' | 'CIERRE';
 
@@ -73,22 +82,23 @@ export interface CompanyAccountSummary {
   company: Company;
   subtotal_base: number; // Sum of completed Ticket rides base
   tax_breakdown: TaxBreakdown;
-  total_charges: number; // Subtotal Base + Tax Amount
-  total_payments: number; // Sum of payments
-  total_adjustments: number; // Sum of signed adjustments
-  pending_balance: number; // Cargos con Impuesto - Pagos + Ajustes
+  total_charges: number; // Subtotal Base + Tax Amount (Total facturado histórico)
+  total_payments: number; // Sum of valid corporate payments (Ingresos recibidos histórico)
+  total_adjustments: number; // Sum of signed valid adjustments
+  raw_net_balance: number; // Cargos con Impuesto - Pagos + Ajustes (puede ser negativo)
+  pending_balance: number; // Deuda pendiente actual (>= 0)
+  credit_balance: number; // Saldo a favor real (> 0 solo si raw_net_balance < 0)
   cobranza_status: 'PAGADO' | 'PARCIALMENTE_PAGADO' | 'PENDIENTE';
   last_payment_date?: string | null;
   movements_count: number;
 }
 
 /**
- * Calculates corporate current account summary for a company directly from PostgreSQL.
+ * Calculates ALWAYS-HISTORICAL consolidated corporate current account summary for a company.
+ * Never depends on UI date filters.
  */
 export async function getCompanyAccountSummary(
-  companyId: string,
-  startDate?: string,
-  endDate?: string
+  companyId: string
 ): Promise<{ summary: CompanyAccountSummary | null; error: Error | null }> {
   const supabase = createClient();
 
@@ -103,113 +113,211 @@ export async function getCompanyAccountSummary(
     return { summary: null, error: new Error('Empresa no encontrada.') };
   }
 
-  // 2. Fetch all COMPLETED rides with payment_method = Ticket for this company
-  let query = supabase
-    .from('rides')
-    .select('id, total_fare, created_at')
-    .eq('company_id', companyId)
-    .eq('status', 'completed')
-    .eq('payment_method', 'Ticket');
+  // 2-4. Fetch all completed Ticket rides, payments, and adjustments in paginated batches
+  const [ridesRes, paymentsRes, adjustmentsRes] = await Promise.all([
+    fetchPaginatedRows<CorporateRideInput>(async (from, to) => {
+      const res = await supabase
+        .from('rides')
+        .select('id, total_fare, status, payment_method, created_at')
+        .eq('company_id', companyId)
+        .eq('status', 'completed')
+        .eq('payment_method', 'Ticket')
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CorporateRideInput[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CorporatePaymentInput>(async (from, to) => {
+      const res = await supabase
+        .from('company_payments')
+        .select('id, amount, payment_status, payment_date')
+        .eq('company_id', companyId)
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CorporatePaymentInput[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CorporateAdjustmentInput>(async (from, to) => {
+      const res = await supabase
+        .from('company_adjustments')
+        .select('id, amount, adjustment_type, adjustment_status, created_at')
+        .eq('company_id', companyId)
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CorporateAdjustmentInput[] | null) ?? null, error: res.error };
+    }),
+  ]);
 
-  if (startDate) query = query.gte('created_at', startDate);
-  if (endDate) query = query.lte('created_at', endDate);
-
-  const { data: ridesData, error: ridesErr } = await query;
-  if (ridesErr) {
-    console.error('Error fetching company rides for charges:', ridesErr);
-    return { summary: null, error: new Error(ridesErr.message) };
+  if (ridesRes.error || !ridesRes.data) {
+    return { summary: null, error: ridesRes.error || new Error('Error al consultar carreras.') };
+  }
+  if (paymentsRes.error || !paymentsRes.data) {
+    return { summary: null, error: paymentsRes.error || new Error('Error al consultar pagos.') };
+  }
+  if (adjustmentsRes.error || !adjustmentsRes.data) {
+    return { summary: null, error: adjustmentsRes.error || new Error('Error al consultar ajustes.') };
   }
 
-  let totalCharges = 0;
-  (ridesData || []).forEach((r) => {
-    totalCharges += Number(r.total_fare || 0);
-  });
-
-  // 3. Sum registered payments directly from PostgreSQL company_payments table
-  let paymentsQuery = supabase
-    .from('company_payments')
-    .select('*')
-    .eq('company_id', companyId);
-
-  if (startDate) paymentsQuery = paymentsQuery.gte('payment_date', startDate);
-  if (endDate) paymentsQuery = paymentsQuery.lte('payment_date', endDate);
-
-  const { data: dbPayments, error: paymentsErr } = await paymentsQuery;
-  if (paymentsErr) {
-    console.error('Error fetching company_payments from PostgreSQL:', paymentsErr);
-    return { summary: null, error: new Error(`Error al consultar pagos: ${paymentsErr.message}`) };
-  }
-
-  const validPayments = (dbPayments || []).filter(
-    (p: { payment_status?: string }) => !p.payment_status || p.payment_status !== 'voided'
+  const metrics = computeCompanyConsolidatedMetrics(
+    ((company as Company).tax_mode || 'SIN_FACTURA') as CompanyTaxMode,
+    ridesRes.data,
+    paymentsRes.data,
+    adjustmentsRes.data
   );
-
-  let totalPayments = 0;
-  let lastPaymentDate: string | null = null;
-
-  validPayments.forEach((p: { amount: number; payment_date: string }) => {
-    totalPayments += Number(p.amount || 0);
-    if (!lastPaymentDate || p.payment_date > lastPaymentDate) {
-      lastPaymentDate = p.payment_date;
-    }
-  });
-
-  // 4. Sum registered adjustments directly from PostgreSQL company_adjustments table
-  let adjustmentsQuery = supabase
-    .from('company_adjustments')
-    .select('*')
-    .eq('company_id', companyId);
-
-  if (startDate) adjustmentsQuery = adjustmentsQuery.gte('created_at', startDate);
-  if (endDate) adjustmentsQuery = adjustmentsQuery.lte('created_at', endDate);
-
-  const { data: dbAdjustments, error: adjustmentsErr } = await adjustmentsQuery;
-  if (adjustmentsErr) {
-    console.error('Error fetching company_adjustments from PostgreSQL:', adjustmentsErr);
-    return { summary: null, error: new Error(`Error al consultar ajustes: ${adjustmentsErr.message}`) };
-  }
-
-  const validAdjustments = (dbAdjustments || []).filter(
-    (a: { adjustment_status?: string }) => !a.adjustment_status || a.adjustment_status !== 'voided'
-  );
-
-  let totalAdjustments = 0;
-  validAdjustments.forEach((a: { amount: number; adjustment_type?: string }) => {
-    if (a.adjustment_type === 'charge_increase') {
-      totalAdjustments += Math.abs(Number(a.amount || 0));
-    } else if (a.adjustment_type === 'credit_discount') {
-      totalAdjustments -= Math.abs(Number(a.amount || 0));
-    } else {
-      totalAdjustments += Number(a.amount || 0);
-    }
-  });
-
-  // 5. Formula: SALDO = (CARGOS_BASE + ADICIONAL_TRIBUTARIO) - PAGOS + AJUSTES
-  const taxBreakdown = calculateTaxSurcharge(totalCharges, (company as Company).tax_mode || 'SIN_FACTURA');
-  const finalTotalCharges = taxBreakdown.total_with_tax;
-  const pendingBalance = Number((finalTotalCharges - totalPayments + totalAdjustments).toFixed(2));
-
-  let cobranzaStatus: 'PAGADO' | 'PARCIALMENTE_PAGADO' | 'PENDIENTE' = 'PENDIENTE';
-  if (pendingBalance <= 0.009) {
-    cobranzaStatus = 'PAGADO';
-  } else if (totalPayments > 0) {
-    cobranzaStatus = 'PARCIALMENTE_PAGADO';
-  }
 
   const summary: CompanyAccountSummary = {
     company: company as Company,
-    subtotal_base: Number(totalCharges.toFixed(2)),
-    tax_breakdown: taxBreakdown,
-    total_charges: finalTotalCharges,
-    total_payments: Number(totalPayments.toFixed(2)),
-    total_adjustments: Number(totalAdjustments.toFixed(2)),
-    pending_balance: pendingBalance,
-    cobranza_status: cobranzaStatus,
-    last_payment_date: lastPaymentDate,
-    movements_count: validPayments.length + validAdjustments.length,
+    subtotal_base: metrics.subtotal_base,
+    tax_breakdown: metrics.tax_breakdown,
+    total_charges: metrics.total_billed,
+    total_payments: metrics.total_payments,
+    total_adjustments: metrics.total_adjustments,
+    raw_net_balance: metrics.raw_net_balance,
+    pending_balance: metrics.pending_balance,
+    credit_balance: metrics.credit_balance,
+    cobranza_status: metrics.cobranza_status,
+    last_payment_date: metrics.last_payment_date,
+    movements_count: metrics.movements_count,
   };
 
   return { summary, error: null };
+}
+
+/**
+ * Fetches reconciled historical drill-down details for the 3 interactive summary indicators.
+ */
+export async function getCompanyAccountIndicatorDetails(
+  companyId: string
+): Promise<{ details: CompanyIndicatorDetails | null; error: Error | null }> {
+  const supabase = createClient();
+
+  const { data: company, error: compErr } = await supabase
+    .from('companies')
+    .select('id, tax_mode')
+    .eq('id', companyId)
+    .single();
+
+  if (compErr || !company) {
+    return { details: null, error: new Error('Empresa no encontrada.') };
+  }
+
+  interface RawRideRow {
+    id: string;
+    ride_code: string;
+    requester_person?: string | null;
+    pickup_address?: string | null;
+    destination_address?: string | null;
+    total_fare: number | string | null;
+    status: string;
+    payment_method: string;
+    created_at: string;
+    driver?: { movil_number?: number } | { movil_number?: number }[] | null;
+  }
+
+  const [ridesRes, paymentsRes, adjustmentsRes] = await Promise.all([
+    fetchPaginatedRows<RawRideRow>(async (from, to) => {
+      const res = await supabase
+        .from('rides')
+        .select(`
+          id,
+          ride_code,
+          requester_person,
+          pickup_address,
+          destination_address,
+          total_fare,
+          status,
+          payment_method,
+          created_at,
+          driver:drivers (
+            movil_number
+          )
+        `)
+        .eq('company_id', companyId)
+        .eq('status', 'completed')
+        .eq('payment_method', 'Ticket')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as RawRideRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CorporatePaymentInput>(async (from, to) => {
+      const res = await supabase
+        .from('company_payments')
+        .select('id, amount, applied_amount, overpayment_amount, payment_date, payment_method, reference_number, notes, payment_status')
+        .eq('company_id', companyId)
+        .order('payment_date', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CorporatePaymentInput[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<CorporateAdjustmentInput>(async (from, to) => {
+      const res = await supabase
+        .from('company_adjustments')
+        .select('id, amount, adjustment_type, adjustment_status, reason, created_at')
+        .eq('company_id', companyId)
+        .order('id', { ascending: true })
+        .range(from, to);
+      return { data: (res.data as CorporateAdjustmentInput[] | null) ?? null, error: res.error };
+    }),
+  ]);
+
+  if (ridesRes.error || !ridesRes.data) {
+    return { details: null, error: ridesRes.error || new Error('Error al consultar detalle de cargos.') };
+  }
+  if (paymentsRes.error || !paymentsRes.data) {
+    return { details: null, error: paymentsRes.error || new Error('Error al consultar detalle de pagos.') };
+  }
+  if (adjustmentsRes.error || !adjustmentsRes.data) {
+    return { details: null, error: adjustmentsRes.error || new Error('Error al consultar detalle de ajustes.') };
+  }
+
+  const rideIds = ridesRes.data.map((r) => r.id);
+  const ticketMap = new Map<string, string>();
+  const allocationsList: { ride_id: string; payment_id: string; amount_applied: number | string }[] = [];
+
+  if (rideIds.length > 0) {
+    // Chunk .in() queries in batches of 500 to avoid URL length / query limits
+    for (let i = 0; i < rideIds.length; i += 500) {
+      const chunk = rideIds.slice(i, i + 500);
+      const [ctRes, alRes] = await Promise.all([
+        supabase.from('corporate_tickets').select('ride_id, ticket_code').in('ride_id', chunk),
+        supabase.from('company_payment_allocations').select('ride_id, payment_id, amount_applied').in('ride_id', chunk),
+      ]);
+      if (ctRes.error) {
+        return { details: null, error: new Error(ctRes.error.message) };
+      }
+      if (alRes.error) {
+        return { details: null, error: new Error(alRes.error.message) };
+      }
+      (ctRes.data || []).forEach((ct) => ticketMap.set(ct.ride_id, ct.ticket_code));
+      (alRes.data || []).forEach((al) => allocationsList.push(al));
+    }
+  }
+
+  const normalizedRides: CorporateRideInput[] = ridesRes.data.map((r) => {
+    const driverObj = Array.isArray(r.driver) ? r.driver[0] : r.driver;
+    return {
+      id: r.id,
+      ride_code: r.ride_code,
+      ticket_code: formatTicketCode(r.ride_code, ticketMap.get(r.id)),
+      requester_person: r.requester_person,
+      pickup_address: r.pickup_address,
+      destination_address: r.destination_address,
+      movil_number: driverObj?.movil_number ?? null,
+      total_fare: r.total_fare,
+      status: r.status,
+      payment_method: r.payment_method,
+      created_at: r.created_at,
+    };
+  });
+
+  const details = buildCompanyIndicatorDetails(
+    ((company as { tax_mode?: CompanyTaxMode }).tax_mode || 'SIN_FACTURA') as CompanyTaxMode,
+    normalizedRides,
+    paymentsRes.data,
+    adjustmentsRes.data,
+    allocationsList
+  );
+
+  return { details, error: null };
 }
 
 /**
@@ -224,25 +332,7 @@ export async function getCompanyAccountMovements(
   const supabase = createClient();
   const movements: CompanyMovement[] = [];
 
-  // 1. Fetch Payments from company_payments
-  let paymentsQuery = supabase
-    .from('company_payments')
-    .select('*')
-    .eq('company_id', companyId);
-
-  if (startDate) paymentsQuery = paymentsQuery.gte('payment_date', startDate);
-  if (endDate) paymentsQuery = paymentsQuery.lte('payment_date', endDate);
-
-  const { data: dbPayments, error: paymentsErr } = await paymentsQuery;
-  if (paymentsErr) {
-    return { movements: null, error: new Error(`Error al consultar pagos: ${paymentsErr.message}`) };
-  }
-
-  const validPayments = (dbPayments || []).filter(
-    (p: { payment_status?: string }) => !p.payment_status || p.payment_status !== 'voided'
-  );
-
-  validPayments.forEach((p: {
+  interface RawPayRow {
     id: string;
     payment_date: string;
     amount: number;
@@ -253,7 +343,65 @@ export async function getCompanyAccountMovements(
     notes?: string | null;
     payment_status?: string | null;
     registered_by?: string | null;
-  }) => {
+  }
+
+  interface RawAdjRow {
+    id: string;
+    created_at: string;
+    amount: number;
+    adjustment_type?: string;
+    adjustment_status?: string;
+    reason: string;
+    approved_by?: string | null;
+  }
+
+  interface RawSettleRow {
+    id: string;
+    settlement_code: string;
+    period_end: string;
+    period_net_charge: number;
+    notes?: string | null;
+  }
+
+  const [paymentsRes, adjustmentsRes, settlementsRes] = await Promise.all([
+    fetchPaginatedRows<RawPayRow>(async (from, to) => {
+      let q = supabase.from('company_payments').select('*').eq('company_id', companyId);
+      if (startDate) q = q.gte('payment_date', startDate);
+      if (endDate) q = q.lte('payment_date', endDate);
+      const res = await q.order('payment_date', { ascending: false }).order('id', { ascending: true }).range(from, to);
+      return { data: (res.data as RawPayRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<RawAdjRow>(async (from, to) => {
+      let q = supabase.from('company_adjustments').select('*').eq('company_id', companyId);
+      if (startDate) q = q.gte('created_at', startDate);
+      if (endDate) q = q.lte('created_at', endDate);
+      const res = await q.order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to);
+      return { data: (res.data as RawAdjRow[] | null) ?? null, error: res.error };
+    }),
+    fetchPaginatedRows<RawSettleRow>(async (from, to) => {
+      let q = supabase.from('company_settlements').select('*').eq('company_id', companyId);
+      if (startDate) q = q.gte('period_end', startDate);
+      if (endDate) q = q.lte('period_end', endDate);
+      const res = await q.order('period_end', { ascending: false }).order('id', { ascending: true }).range(from, to);
+      return { data: (res.data as RawSettleRow[] | null) ?? null, error: res.error };
+    }),
+  ]);
+
+  if (paymentsRes.error || !paymentsRes.data) {
+    return { movements: null, error: paymentsRes.error || new Error('Error al consultar pagos.') };
+  }
+  if (adjustmentsRes.error || !adjustmentsRes.data) {
+    return { movements: null, error: adjustmentsRes.error || new Error('Error al consultar ajustes.') };
+  }
+  if (settlementsRes.error || !settlementsRes.data) {
+    return { movements: null, error: settlementsRes.error || new Error('Error al consultar cierres.') };
+  }
+
+  const validPayments = paymentsRes.data.filter(
+    (p) => !p.payment_status || p.payment_status !== 'voided'
+  );
+
+  validPayments.forEach((p) => {
     movements.push({
       id: p.id,
       date: p.payment_date,
@@ -270,67 +418,33 @@ export async function getCompanyAccountMovements(
     });
   });
 
-  // 2. Fetch Adjustments from company_adjustments
-  let adjustmentsQuery = supabase
-    .from('company_adjustments')
-    .select('*')
-    .eq('company_id', companyId);
-
-  if (startDate) adjustmentsQuery = adjustmentsQuery.gte('created_at', startDate);
-  if (endDate) adjustmentsQuery = adjustmentsQuery.lte('created_at', endDate);
-
-  const { data: dbAdjustments, error: adjustmentsErr } = await adjustmentsQuery;
-  if (adjustmentsErr) {
-    return { movements: null, error: new Error(`Error al consultar ajustes: ${adjustmentsErr.message}`) };
-  }
-
-  const validAdjustments = (dbAdjustments || []).filter(
-    (a: { adjustment_status?: string }) => !a.adjustment_status || a.adjustment_status !== 'voided'
+  const validAdjustments = adjustmentsRes.data.filter(
+    (a) => !a.adjustment_status || a.adjustment_status !== 'voided'
   );
 
-  validAdjustments.forEach((a: {
-    id: string;
-    created_at: string;
-    amount: number;
-    adjustment_type?: string;
-    reason: string;
-    approved_by?: string | null;
-  }) => {
+  validAdjustments.forEach((a) => {
     let amt = Number(a.amount);
+    let prefix = 'AJ';
     if (a.adjustment_type === 'credit_discount') {
       amt = -Math.abs(amt);
+      prefix = 'AJ-NC';
     } else if (a.adjustment_type === 'charge_increase') {
       amt = Math.abs(amt);
+      prefix = 'AJ-ND';
     }
 
     movements.push({
       id: a.id,
       date: a.created_at,
       type: 'AJUSTE',
-      ticket_code: `AJ-NC-${a.id.slice(0, 6).toUpperCase()}`,
+      ticket_code: `${prefix}-${a.id.slice(0, 6).toUpperCase()}`,
       amount: amt,
       notes: a.reason,
       registered_by_name: a.approved_by || 'SUPERADMIN',
     });
   });
 
-  // 3. Fetch Closed Settlements from company_settlements (if any exist)
-  let settlementsQuery = supabase
-    .from('company_settlements')
-    .select('*')
-    .eq('company_id', companyId);
-
-  if (startDate) settlementsQuery = settlementsQuery.gte('period_end', startDate);
-  if (endDate) settlementsQuery = settlementsQuery.lte('period_end', endDate);
-
-  const { data: dbSettlements } = await settlementsQuery;
-  (dbSettlements || []).forEach((s: {
-    id: string;
-    settlement_code: string;
-    period_end: string;
-    period_net_charge: number;
-    notes?: string | null;
-  }) => {
+  settlementsRes.data.forEach((s) => {
     movements.push({
       id: s.id,
       date: s.period_end,

@@ -29,6 +29,13 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 
+interface OperationalNotice {
+  type: 'cancelled' | 'reassigned';
+  title: string;
+  message: string;
+  rideCode?: string;
+}
+
 export default function DriverPage() {
   const [driver, setDriver] = useState<DriverWithProfile | null>(null);
   const [cashSummary, setCashSummary] = useState<DriverCashSummary | null>(null);
@@ -36,6 +43,7 @@ export default function DriverPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [operationalNotice, setOperationalNotice] = useState<OperationalNotice | null>(null);
 
   // Surcharge Request Form State
   const [surchargeAmount, setSurchargeAmount] = useState<number>(10);
@@ -49,6 +57,26 @@ export default function DriverPage() {
   const [isTicketEligible, setIsTicketEligible] = useState<boolean>(true);
   const [isSubmittingCompletion, setIsSubmittingCompletion] = useState<boolean>(false);
   const [isRealtimeSubscribed, setIsRealtimeSubscribed] = useState<boolean>(false);
+
+  // Deduplication ref for cancellation & reassignment realtime alerts
+  const notifiedNoticeKeysRef = React.useRef<Set<string>>(new Set());
+  const assignedRidesQueueRef = React.useRef<RideWithDetails[]>([]);
+  const rideToCompleteRef = React.useRef<RideWithDetails | null>(null);
+
+  useEffect(() => {
+    assignedRidesQueueRef.current = assignedRidesQueue;
+    rideToCompleteRef.current = rideToComplete;
+  }, [assignedRidesQueue, rideToComplete]);
+
+  // Auto-dismiss operational notice after 15 seconds
+  useEffect(() => {
+    if (operationalNotice) {
+      const timer = setTimeout(() => {
+        setOperationalNotice(null);
+      }, 15000);
+      return () => clearTimeout(timer);
+    }
+  }, [operationalNotice]);
 
   const loadDriverData = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
@@ -71,9 +99,9 @@ export default function DriverPage() {
 
       const supabase = createClient();
 
-      // Load today's cash summary and ONLY active rides assigned to THIS driver
+      // Load today's cash summary (Bolivia UTC-4) and ONLY active rides assigned to THIS driver
       const [sumRes, activeRidesRes] = await Promise.all([
-        getDriverCashSummary(drv.id),
+        getDriverCashSummary(drv.id, 'today'),
         supabase
           .from('rides')
           .select(`
@@ -119,7 +147,10 @@ export default function DriverPage() {
   }, []);
 
   const driverRef = React.useRef<DriverWithProfile | null>(null);
-  driverRef.current = driver;
+
+  useEffect(() => {
+    driverRef.current = driver;
+  }, [driver]);
 
   // Buffer for Realtime events received before driver profile completes loading
   const pendingRealtimeEventsRef = React.useRef<any[]>([]);
@@ -177,9 +208,64 @@ export default function DriverPage() {
             } as RideWithDetails);
           }
         } else {
+          // Ride does NOT belong to activeDriver or is NO LONGER in an active status (assigned / ontheway)
+          const affectedRide = prevQueue.find(r => r.id === newRide.id);
+
+          if (affectedRide) {
+            const rideCode = affectedRide.ride_code || (newRide as any).ride_code || 'SJ';
+
+            // Case A: Cancelled by Central
+            if (newRide.status === 'cancelled') {
+              const noticeKey = `${newRide.id}:cancelled`;
+              if (!notifiedNoticeKeysRef.current.has(noticeKey)) {
+                notifiedNoticeKeysRef.current.add(noticeKey);
+                setOperationalNotice({
+                  type: 'cancelled',
+                  title: 'Carrera Cancelada por Central',
+                  message: 'Esta carrera fue cancelada por Central.',
+                  rideCode,
+                });
+                setIsCompleteModalOpen((prevOpen) => {
+                  if (prevOpen && rideToCompleteRef.current?.id === newRide.id) return false;
+                  return prevOpen;
+                });
+              }
+            }
+            // Case B: Reassigned to another driver
+            else if (newRide.driver_id && newRide.driver_id !== activeDriver.id) {
+              const noticeKey = `${newRide.id}:reassigned:${newRide.driver_id}`;
+              if (!notifiedNoticeKeysRef.current.has(noticeKey)) {
+                notifiedNoticeKeysRef.current.add(noticeKey);
+                setOperationalNotice({
+                  type: 'reassigned',
+                  title: 'Carrera Reasignada a Otro Móvil',
+                  message: 'Esta carrera fue reasignada a otro móvil.',
+                  rideCode,
+                });
+                setIsCompleteModalOpen((prevOpen) => {
+                  if (prevOpen && rideToCompleteRef.current?.id === newRide.id) return false;
+                  return prevOpen;
+                });
+              }
+            }
+          }
+
           updatedQueue = updatedQueue.filter(r => r.id !== newRide.id);
         }
       } else if (payload.eventType === 'DELETE' && oldRide?.id) {
+        const affectedRide = prevQueue.find(r => r.id === oldRide.id);
+        if (affectedRide) {
+          const noticeKey = `${oldRide.id}:deleted`;
+          if (!notifiedNoticeKeysRef.current.has(noticeKey)) {
+            notifiedNoticeKeysRef.current.add(noticeKey);
+            setOperationalNotice({
+              type: 'cancelled',
+              title: 'Carrera Desasignada',
+              message: 'Esta carrera fue cancelada o retirada de tu cola por Central.',
+              rideCode: affectedRide.ride_code,
+            });
+          }
+        }
         updatedQueue = updatedQueue.filter(r => r.id !== oldRide.id);
       }
 
@@ -198,12 +284,18 @@ export default function DriverPage() {
 
   // Adaptive Polling Ticker as fallback for WebSockets (60s when connected, 10s emergency when disconnected)
   useEffect(() => {
-    loadDriverData();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadDriverData();
+    });
     const intervalMs = isRealtimeSubscribed ? 60000 : 10000;
     const pollInterval = setInterval(() => {
       loadDriverData(true);
     }, intervalMs);
-    return () => clearInterval(pollInterval);
+    return () => {
+      active = false;
+      clearInterval(pollInterval);
+    };
   }, [loadDriverData, isRealtimeSubscribed]);
 
   // Standalone Realtime subscription & reconnection handler
@@ -284,6 +376,12 @@ export default function DriverPage() {
 
   // Start Ride (assigned -> ontheway)
   const handleStartRide = async (ride: RideWithDetails) => {
+    // Safety check: prevent starting a second ride while another is ontheway
+    if (assignedRidesQueue.some((r) => r.status === 'ontheway' && r.id !== ride.id)) {
+      setErrorMsg('No puedes iniciar una segunda carrera mientras tengas otra carrera en curso (EN CAMINO).');
+      return;
+    }
+
     setIsSubmittingSurcharge(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -373,6 +471,7 @@ export default function DriverPage() {
   const activeOnTheWayRide = assignedRidesQueue.find((r) => r.status === 'ontheway');
   const primaryRide = activeOnTheWayRide || assignedRidesQueue[0] || null;
   const queuedRides = assignedRidesQueue.filter((r) => r.id !== primaryRide?.id);
+  const hasActiveOnTheWayRide = Boolean(activeOnTheWayRide);
 
   // Today's summary stats
   const todayRides = cashSummary?.rides || [];
@@ -392,6 +491,38 @@ export default function DriverPage() {
 
       <main className="p-3 sm:p-6 lg:p-8 space-y-4 sm:space-y-6 flex-1 max-w-5xl mx-auto w-full">
         {/* Banners */}
+        {operationalNotice && (
+          <div
+            className={`p-4 rounded-xl border text-sm flex items-start justify-between gap-3 animate-fadeIn font-semibold shadow-lg ${
+              operationalNotice.type === 'cancelled'
+                ? 'bg-rose-500/15 border-rose-500/60 text-rose-300'
+                : 'bg-amber-500/15 border-amber-500/60 text-amber-300'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle
+                className={`w-5 h-5 flex-shrink-0 mt-0.5 ${
+                  operationalNotice.type === 'cancelled' ? 'text-rose-400' : 'text-amber-400'
+                }`}
+              />
+              <div>
+                <p className="font-bold text-white text-sm">
+                  {operationalNotice.rideCode ? `[ ${operationalNotice.rideCode} ] ` : ''}
+                  {operationalNotice.title}
+                </p>
+                <p className="text-xs opacity-90 mt-0.5">{operationalNotice.message}</p>
+              </div>
+            </div>
+            <button
+              onClick={() => setOperationalNotice(null)}
+              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800"
+              aria-label="Cerrar notificación"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {successMsg && (
           <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400 text-sm flex items-center justify-between animate-fadeIn font-semibold">
             <div className="flex items-center gap-2">
@@ -515,6 +646,17 @@ export default function DriverPage() {
                         <span>¿Qué lleva?: &quot;{primaryRide.cargo_description}&quot;</span>
                       </div>
                     )}
+
+                    {/* DESTINATARIO / INDICACIONES DE ENTREGA */}
+                    <div className="p-3.5 bg-sky-500/10 border border-sky-500/40 rounded-xl space-y-1">
+                      <span className="text-[10px] text-sky-400 font-extrabold uppercase tracking-wider block flex items-center gap-1.5 font-heading">
+                        <FileText className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+                        DESTINATARIO / INDICACIONES DE ENTREGA
+                      </span>
+                      <p className="text-xs text-slate-200 font-medium whitespace-pre-wrap leading-relaxed">
+                        {primaryRide.observations?.trim() || 'Sin instrucciones especiales registradas.'}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="space-y-3 p-4 bg-[#0F172A] border border-[#334155] rounded-xl flex flex-col justify-between">
@@ -685,6 +827,17 @@ export default function DriverPage() {
                           {ride.cargo_description && (
                             <p className="text-xs text-amber-300 mt-0.5 font-medium">📦 Contenido: &quot;{ride.cargo_description}&quot;</p>
                           )}
+
+                          {/* DESTINATARIO / INDICACIONES DE ENTREGA */}
+                          <div className="mt-2 p-2.5 bg-[#1E293B] border border-sky-500/30 rounded-lg space-y-0.5">
+                            <span className="text-[10px] text-sky-400 font-extrabold uppercase tracking-wider block flex items-center gap-1 font-heading">
+                              <FileText className="w-3 h-3 text-sky-400 flex-shrink-0" />
+                              DESTINATARIO / INDICACIONES DE ENTREGA
+                            </span>
+                            <p className="text-xs text-slate-300 font-medium whitespace-pre-wrap">
+                              {ride.observations?.trim() || 'Sin instrucciones especiales registradas.'}
+                            </p>
+                          </div>
                         </div>
                       </div>
 
@@ -692,12 +845,25 @@ export default function DriverPage() {
                         <div className="font-mono font-bold text-[#FDDE12] text-base">
                           Bs. {Number(ride.total_fare).toFixed(2)}
                         </div>
-                        <button
-                          onClick={() => handleStartRide(ride)}
-                          className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs shadow"
-                        >
-                          Iniciar Esta Carrera
-                        </button>
+                        {hasActiveOnTheWayRide ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="px-3.5 py-2 bg-slate-800 text-slate-500 font-bold rounded-xl text-xs border border-slate-700 cursor-not-allowed flex items-center gap-1.5 shadow"
+                            title="Debes finalizar la carrera en curso antes de iniciar una nueva"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
+                            <span>Disponible al finalizar la carrera actual</span>
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleStartRide(ride)}
+                            disabled={isSubmittingSurcharge}
+                            className="px-4 py-2 bg-[#FDDE12] hover:bg-[#e2c60e] text-[#0F172A] font-bold rounded-xl text-xs shadow transition-all active:scale-95"
+                          >
+                            Iniciar Esta Carrera
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -809,6 +975,17 @@ export default function DriverPage() {
                 {rideToComplete.cargo_description && (
                   <p className="text-amber-300 font-semibold"><strong>Contenido:</strong> &quot;{rideToComplete.cargo_description}&quot;</p>
                 )}
+
+                {/* DESTINATARIO / INDICACIONES DE ENTREGA */}
+                <div className="p-3 bg-[#1E293B] border border-sky-500/40 rounded-xl space-y-1">
+                  <span className="text-[10px] text-sky-400 font-extrabold uppercase tracking-wider block flex items-center gap-1.5 font-heading">
+                    <FileText className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
+                    DESTINATARIO / INDICACIONES DE ENTREGA
+                  </span>
+                  <p className="text-xs text-slate-200 font-medium whitespace-pre-wrap leading-relaxed">
+                    {rideToComplete.observations?.trim() || 'Sin instrucciones especiales registradas.'}
+                  </p>
+                </div>
               </div>
 
               {/* Financial Breakdown */}

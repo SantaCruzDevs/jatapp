@@ -1,5 +1,5 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
-import { Company, CompanyTaxMode, CompanyUser, Profile } from '@/types/database.types';
+import { Company, CompanyTaxMode, CompanyUser, Profile, CompanyDestination, CompanyFavoriteDriver, Driver } from '@/types/database.types';
 
 export async function getCompanies(search?: string): Promise<Company[]> {
   const supabase = createBrowserClient();
@@ -223,3 +223,265 @@ export async function createCompanyWithFirstContact(payload: {
   return data as { company_id: string; customer_id: string; is_primary_contact: boolean };
 }
 
+
+// ==============================================================================
+// 1. TARIFARIO CORPORATIVO (company_destinations)
+// ==============================================================================
+
+export async function getCompanyDestinations(companyId: string): Promise<CompanyDestination[]> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase
+    .from('company_destinations')
+    .select('*')
+    .eq('company_id', companyId)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    console.error('Error fetching company destinations:', error);
+    throw new Error(`Error al obtener destinos de la empresa: ${error.message}`);
+  }
+
+  return (data as CompanyDestination[]) || [];
+}
+
+export async function createCompanyDestination(
+  companyId: string,
+  payload: {
+    label: string;
+    origin_address?: string | null;
+    destination_address: string;
+    base_fare: number;
+  }
+): Promise<CompanyDestination> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase
+    .from('company_destinations')
+    .insert({
+      company_id: companyId,
+      label: payload.label.trim(),
+      origin_address: payload.origin_address?.trim() || null,
+      destination_address: payload.destination_address.trim(),
+      base_fare: payload.base_fare,
+      is_active: true
+    })
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error creating company destination:', error);
+    if (error.code === '23505') {
+      throw new Error('Ya existe un destino configurado con ese mismo nombre para esta empresa.');
+    }
+    throw new Error(`Error al crear destino: ${error.message}`);
+  }
+
+  return data as CompanyDestination;
+}
+
+export async function updateCompanyDestination(
+  id: string,
+  payload: {
+    label: string;
+    origin_address?: string | null;
+    destination_address: string;
+    base_fare: number;
+    is_active?: boolean;
+  }
+): Promise<CompanyDestination> {
+  const supabase = createBrowserClient();
+  const updateData: any = {
+    label: payload.label.trim(),
+    origin_address: payload.origin_address?.trim() || null,
+    destination_address: payload.destination_address.trim(),
+    base_fare: payload.base_fare,
+    updated_at: new Date().toISOString()
+  };
+
+  if (typeof payload.is_active === 'boolean') {
+    updateData.is_active = payload.is_active;
+  }
+
+  const { data, error } = await supabase
+    .from('company_destinations')
+    .update(updateData)
+    .eq('id', id)
+    .select()
+    .single();
+
+  if (error) {
+    console.error('Error updating company destination:', error);
+    if (error.code === '23505') {
+      throw new Error('Ya existe un destino configurado con ese mismo nombre para esta empresa.');
+    }
+    throw new Error(`Error al actualizar destino: ${error.message}`);
+  }
+
+  return data as CompanyDestination;
+}
+
+export async function toggleCompanyDestinationActive(id: string, isActive: boolean): Promise<void> {
+  const supabase = createBrowserClient();
+  const { error } = await supabase
+    .from('company_destinations')
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('id', id);
+
+  if (error) {
+    console.error('Error toggling destination active status:', error);
+    throw new Error(`Error al cambiar estado del destino: ${error.message}`);
+  }
+}
+
+// ==============================================================================
+// 2. MOTOQUEROS FAVORITOS (company_favorite_drivers & favorite_drivers_enabled)
+// ==============================================================================
+
+export async function updateCompanyFavoriteDriversEnabled(companyId: string, enabled: boolean): Promise<void> {
+  const supabase = createBrowserClient();
+  const { error } = await supabase.rpc('set_company_favorite_drivers_enabled', {
+    p_company_id: companyId,
+    p_enabled: enabled,
+  });
+
+  if (error) {
+    console.error('Error updating favorite_drivers_enabled:', error);
+    throw new Error(`Error al configurar switch de favoritos: ${error.message}`);
+  }
+}
+
+export async function getCompanyFavoriteDrivers(companyId: string): Promise<CompanyFavoriteDriver[]> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase
+    .from('company_favorite_drivers')
+    .select(`
+      id,
+      company_id,
+      driver_id,
+      is_active,
+      notes,
+      created_by,
+      created_at,
+      updated_at,
+      driver:drivers (
+        id,
+        movil_number,
+        vehicle_type,
+        vehicle_plate,
+        status,
+        profile:profiles (
+          id,
+          full_name,
+          phone,
+          avatar_url
+        )
+      )
+    `)
+    .eq('company_id', companyId)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    console.error('Error fetching company favorite drivers:', error);
+    throw new Error(`Error al obtener motoqueros favoritos: ${error.message}`);
+  }
+
+  return (data as any[]) || [];
+}
+
+export async function addCompanyFavoriteDriver(
+  companyId: string,
+  driverId: string,
+  notes?: string
+): Promise<CompanyFavoriteDriver> {
+  const supabase = createBrowserClient();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  const { data, error } = await supabase
+    .from('company_favorite_drivers')
+    .insert({
+      company_id: companyId,
+      driver_id: driverId,
+      notes: notes?.trim() || null,
+      is_active: true,
+      created_by: user?.id || null
+    })
+    .select(`
+      id,
+      company_id,
+      driver_id,
+      is_active,
+      notes,
+      created_by,
+      created_at,
+      updated_at,
+      driver:drivers (
+        id,
+        movil_number,
+        vehicle_type,
+        vehicle_plate,
+        status,
+        profile:profiles (
+          id,
+          full_name,
+          phone,
+          avatar_url
+        )
+      )
+    `)
+    .single();
+
+  if (error) {
+    console.error('Error adding favorite driver:', error);
+    if (error.code === '23505') {
+      throw new Error('Este motoquero ya está registrado en la lista de favoritos de la empresa.');
+    }
+    throw new Error(`Error al agregar motoquero favorito: ${error.message}`);
+  }
+
+  return data as any;
+}
+
+export async function toggleCompanyFavoriteDriverActive(id: string, isActive: boolean): Promise<void> {
+  const supabase = createBrowserClient();
+  const { error } = await supabase
+    .from('company_favorite_drivers')
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('id', id);
+
+  if (error) {
+    console.error('Error toggling favorite driver active status:', error);
+    throw new Error(`Error al cambiar estado del motoquero favorito: ${error.message}`);
+  }
+}
+
+export async function getEligibleDriversForFavorites(): Promise<(Driver & { profile?: Profile | null })[]> {
+  const supabase = createBrowserClient();
+  const { data, error } = await supabase
+    .from('drivers')
+    .select(`
+      id,
+      movil_number,
+      vehicle_type,
+      vehicle_plate,
+      status,
+      rating,
+      zone,
+      created_at,
+      updated_at,
+      profile_id,
+      profile:profiles (
+        id,
+        full_name,
+        phone,
+        avatar_url
+      )
+    `)
+    .neq('status', 'baja')
+    .order('movil_number', { ascending: true });
+
+  if (error) {
+    console.error('Error fetching eligible drivers:', error);
+    throw new Error(`Error al obtener lista de motoqueros: ${error.message}`);
+  }
+
+  return (data as any[]) || [];
+}

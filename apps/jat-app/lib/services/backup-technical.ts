@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import JSZip from 'jszip';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 
 export interface TechnicalBackupManifest {
   backup_id: string;
@@ -50,7 +51,8 @@ export async function generateTechnicalBackupZip(params: {
   userId: string;
   userEmail?: string;
 }): Promise<TechnicalBackupResult> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'lib/services/backup-technical') : undefined;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!supabaseUrl || !serviceRoleKey) {

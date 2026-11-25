@@ -20,10 +20,18 @@ export interface TicketDeliveryLog {
   updated_at: string;
 }
 
+export interface GetTicketDeliveriesResult {
+  data: TicketDeliveryLog[] | null;
+  error: Error | null;
+  unavailable?: boolean;
+}
+
+const MISSING_TABLE_CODES = new Set(['PGRST205', '42P01']);
+
 /**
  * Fetches all delivery audit logs for a specific ride/ticket.
  */
-export async function getTicketDeliveries(rideId: string): Promise<{ data: TicketDeliveryLog[] | null; error: Error | null }> {
+export async function getTicketDeliveries(rideId: string): Promise<GetTicketDeliveriesResult> {
   const supabase = createClient();
 
   const { data, error } = await supabase
@@ -33,11 +41,23 @@ export async function getTicketDeliveries(rideId: string): Promise<{ data: Ticke
     .order('created_at', { ascending: false });
 
   if (error) {
-    console.error('Error fetching ticket delivery logs:', error);
-    return { data: null, error: new Error(error.message) };
+    const errorCode = (error as { code?: string }).code ?? null;
+    const errorMessage = error.message ?? 'Error al consultar registros de entrega.';
+    const errorDetails = (error as { details?: string | null }).details ?? null;
+
+    if (errorCode && MISSING_TABLE_CODES.has(errorCode)) {
+      return { data: [], error: null, unavailable: true };
+    }
+
+    console.error('Error fetching ticket delivery logs:', {
+      code: errorCode,
+      message: errorMessage,
+      details: errorDetails,
+    });
+    return { data: null, error: new Error(errorMessage), unavailable: false };
   }
 
-  return { data: (data || []) as TicketDeliveryLog[], error: null };
+  return { data: (data || []) as TicketDeliveryLog[], error: null, unavailable: false };
 }
 
 /**
