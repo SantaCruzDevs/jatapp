@@ -38,3 +38,9 @@ Thumbs.db
 
 # Local database backup dumps
 apps/jat-app/scratch/backups/*.dump
+
+# Local isolated lab secrets
+
+# Local QA results and identity audit labs
+apps/jat-app/scripts/etapa1_results.json
+local-labs/
