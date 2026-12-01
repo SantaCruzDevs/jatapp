@@ -69,11 +69,17 @@ export async function middleware(request: NextRequest) {
   });
 
   // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co'; (sin validación de entorno en middleware)
-  const supabaseUrl = assertSafeSupabaseUrl(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co',
-    'middleware'
+const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+if (!rawUrl || !supabaseAnonKey) {
+  return new NextResponse(
+    'JATapp configuration error: Supabase environment variables are missing.',
+    { status: 503 }
   );
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
+}
+
+const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
