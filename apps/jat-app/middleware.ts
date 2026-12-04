@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { decodeJwtIatSeconds, isTokenIssuedBeforeCutoff } from '@/lib/auth/require-active-user';
 
 const VALID_ROLES = [
   'SUPERADMIN',
@@ -20,6 +21,8 @@ function isValidUserRole(role: unknown): role is ValidUserRole {
 interface ProfileRecord {
   role: string | null;
   must_change_password?: boolean | null;
+  is_active?: boolean | null;
+  token_valid_after?: string | null;
 }
 
 function isMissingColumnError(
@@ -144,14 +147,17 @@ const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
 
     const { data: profile, error: profileErr } = await supabase
       .from('profiles')
-      .select('role, must_change_password')
+      .select('role, must_change_password, is_active, token_valid_after')
       .eq('id', user.id)
       .single();
 
     if (profileErr) {
-      if (isMissingColumnError(profileErr, 'profiles', 'must_change_password')) {
-        // Fallback temporal: la columna must_change_password no existe en el esquema remoto.
-        // Consultar únicamente 'role'. mustChangePassword se mantiene false de forma provisional.
+      if (
+        isMissingColumnError(profileErr, 'profiles', 'must_change_password') ||
+        isMissingColumnError(profileErr, 'profiles', 'is_active') ||
+        isMissingColumnError(profileErr, 'profiles', 'token_valid_after')
+      ) {
+        // Fallback temporal si alguna columna de seguridad aún no existe en un entorno remoto.
         const { data: fallbackProfile, error: fallbackErr } = await supabase
           .from('profiles')
           .select('role')
@@ -167,6 +173,8 @@ const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
         profileData = {
           role: fallbackProfile.role,
           must_change_password: false,
+          is_active: true,
+          token_valid_after: null,
         };
       } else {
         // Fail-closed ante cualquier otro error (RLS, red, perfil inexistente PGRST116, etc.)
@@ -185,6 +193,25 @@ const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
       }
       const redirectUrl = new URL('/login', request.url);
       redirectUrl.searchParams.set('error', 'profile_unavailable');
+      return NextResponse.redirect(redirectUrl);
+    }
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const tokenInvalidated = isTokenIssuedBeforeCutoff(
+      decodeJwtIatSeconds(session?.access_token),
+      profileData.token_valid_after
+    );
+
+    if (profileData.is_active === false || tokenInvalidated) {
+      await supabase.auth.signOut({ scope: 'local' });
+      if (pathname === '/login') return response;
+      const redirectUrl = new URL('/login', request.url);
+      redirectUrl.searchParams.set(
+        'error',
+        profileData.is_active === false ? 'account_disabled' : 'session_expired'
+      );
       return NextResponse.redirect(redirectUrl);
     }
 

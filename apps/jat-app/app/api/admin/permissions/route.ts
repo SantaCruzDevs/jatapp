@@ -1,7 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { UserRole } from '@/types/database.types';
 import {
   isValidPermissionKey,
@@ -10,20 +8,6 @@ import {
   GRANULAR_PERMISSIONS_CATALOG,
 } from '@/lib/permissions/catalog';
 
-function getAdminClient() {
-  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/permissions') : undefined;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error('Credenciales del servidor no configuradas (SUPABASE_SERVICE_ROLE_KEY).');
-  }
-
-  return createAdminClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
-
 /**
  * GET /api/admin/permissions?profile_id=UUID
  * Consulta los permisos granulares activos para un usuario.
@@ -31,16 +15,10 @@ function getAdminClient() {
  */
 export async function GET(request: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: { user: requester }, error: authErr } = await supabaseServer.auth.getUser();
+    const auth = await requireActiveApiUser('api/admin/permissions');
+    if (!auth.ok) return auth.response;
 
-    if (authErr || !requester) {
-      return NextResponse.json(
-        { success: false, error: 'Usuario no autenticado. Inicie sesión.' },
-        { status: 401 }
-      );
-    }
-
+    const { ctx, supabaseAdmin } = auth;
     const { searchParams } = new URL(request.url);
     const profileId = searchParams.get('profile_id');
 
@@ -51,26 +29,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const isSelfQuery = profileId === requester.id;
+    const isSelfQuery = profileId === ctx.userId;
 
-    if (!isSelfQuery) {
-      const { data: requesterProfile } = await supabaseServer
-        .from('profiles')
-        .select('role')
-        .eq('id', requester.id)
-        .single();
-
-      const requesterRole = requesterProfile?.role as UserRole | undefined;
-
-      if (!requesterRole || !['SUPERADMIN', 'ADMIN'].includes(requesterRole)) {
-        return NextResponse.json(
-          { success: false, error: 'Permiso denegado: Solo SUPERADMIN y ADMIN pueden consultar permisos granulares de terceros.' },
-          { status: 403 }
-        );
-      }
+    if (!isSelfQuery && !['SUPERADMIN', 'ADMIN'].includes(ctx.role)) {
+      return NextResponse.json(
+        { success: false, error: 'Permiso denegado: Solo SUPERADMIN y ADMIN pueden consultar permisos granulares de terceros.' },
+        { status: 403 }
+      );
     }
-
-    const supabaseAdmin = getAdminClient();
 
     const { data: rawPermissions, error: fetchErr } = await supabaseAdmin
       .from('user_permissions')
@@ -109,25 +75,14 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: { user: requester }, error: authErr } = await supabaseServer.auth.getUser();
+    const auth = await requireActiveApiUser('api/admin/permissions');
+    if (!auth.ok) return auth.response;
 
-    if (authErr || !requester) {
-      return NextResponse.json(
-        { success: false, error: 'Usuario no autenticado. Inicie sesión.' },
-        { status: 401 }
-      );
-    }
+    const { ctx, supabaseAdmin } = auth;
+    const requester = { id: ctx.userId };
+    const requesterRole = ctx.role;
 
-    const { data: requesterProfile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    const requesterRole = requesterProfile?.role as UserRole | undefined;
-
-    if (!requesterRole || !['SUPERADMIN', 'ADMIN'].includes(requesterRole)) {
+    if (!['SUPERADMIN', 'ADMIN'].includes(requesterRole)) {
       return NextResponse.json(
         { success: false, error: 'Permiso denegado: Solo SUPERADMIN y ADMIN pueden conceder permisos granulares.' },
         { status: 403 }
@@ -160,9 +115,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const supabaseAdmin = getAdminClient();
-
-    // 3. Obtener el perfil destino para comprobar su rol
+    // 3. Obtener el perfil destino para comprobar su rol (usando auth.supabaseAdmin)
     const { data: targetProfile, error: targetErr } = await supabaseAdmin
       .from('profiles')
       .select('id, role, full_name')
@@ -261,25 +214,13 @@ export async function POST(request: NextRequest) {
  */
 export async function DELETE(request: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: { user: requester }, error: authErr } = await supabaseServer.auth.getUser();
+    const auth = await requireActiveApiUser('api/admin/permissions');
+    if (!auth.ok) return auth.response;
 
-    if (authErr || !requester) {
-      return NextResponse.json(
-        { success: false, error: 'Usuario no autenticado. Inicie sesión.' },
-        { status: 401 }
-      );
-    }
+    const { ctx, supabaseAdmin } = auth;
+    const requesterRole = ctx.role;
 
-    const { data: requesterProfile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    const requesterRole = requesterProfile?.role as UserRole | undefined;
-
-    if (!requesterRole || !['SUPERADMIN', 'ADMIN'].includes(requesterRole)) {
+    if (!['SUPERADMIN', 'ADMIN'].includes(requesterRole)) {
       return NextResponse.json(
         { success: false, error: 'Permiso denegado: Solo SUPERADMIN y ADMIN pueden revocar permisos granulares.' },
         { status: 403 }
@@ -304,9 +245,7 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const supabaseAdmin = getAdminClient();
-
-    // 2. Obtener el perfil destino para comprobar su rol
+    // 2. Obtener el perfil destino para comprobar su rol (usando auth.supabaseAdmin)
     const { data: targetProfile, error: targetErr } = await supabaseAdmin
       .from('profiles')
       .select('id, role')

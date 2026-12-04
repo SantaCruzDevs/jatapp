@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security & RBAC (2026-12-02 — Rama `staging`)
+- Normalización RBAC en módulo **Usuarios & Roles** (`D-040`, `D-041`): helper compartido de 3 dimensiones (`apps/jat-app/lib/rbac/user-management.ts`), filtrado estricto en servidor para `GET /api/admin/users`, bloqueo de creación/promoción de `ADMIN` por `ADMIN`, ámbito compartido de `SUPERVISOR` sobre operativos, y centralización de mutaciones con bloqueo por fila (`FOR UPDATE`) en `apply_user_lifecycle_mutation()`.
+- Ciclo de vida reversible e invalidación efectiva de sesiones (`20261202000001_rbac_users_lifecycle_hardening.sql`): `is_active`, `token_valid_after`, auditoría transaccional con `audit_seq` (incluyendo `CREATED`), bloqueo en Auth (`ban_duration`) + `is_active_account()` en `get_user_role()`, `has_permission()`, `middleware.ts` y `requireActiveApiUser()`, más rollback no destructivo.
+- Protección de perfiles `DRIVER` ante `OPERATOR` mediante RPC mínima `get_driver_display_names()` en `rides.ts` y `tickets.ts`, y semántica explícita de lista de restricciones granulares para `SUPERVISOR` en `lib/permissions/catalog.ts`.
+- Remediación final de superficie local e inventario global de seguridad (`AIProjectMemory/SECURITY_INVENTORY.md`): `handleSaveProfile()` en `app/(dashboard)/admin/users/page.tsx` envía únicamente campos modificados (dirty-field payload), y `GET /api/company/rides` protegido con `requireActiveApiUser('api/company/rides')`.
+- Remediación `SEC-INV-01`, `SEC-INV-02` y `SEC-INV-03`: cobertura completa de `requireActiveApiUser` (`is_active` + `token_valid_after`) en todas las rutas API de usuario (incluyendo `GET/POST /api/admin/settings` y `assertBackupAccess()`), más migración atómica `20261202000002_sec_inv_03_rls_and_jwt_cutoff_hardening.sql` (y su rollback) que endurece `is_active_account()` en modo estrictamente fail-closed (`auth.uid()`, perfil activo, `token_valid_after NOT NULL`, `iat` válido y `iat >= token_valid_after`, `search_path = public, pg_temp`) y blinda las 11 políticas RLS heredadas con ramas `auth.uid()`.
+- Aislamiento de entornos Fase 0 (`apps/jat-app/lib/supabase/server.ts`, `scripts/qa-env-guard.ts`, `scripts/run-dev-staging.mjs`, `docs/CP2D/ENV_STRATEGY.md`).
+
 ### Added
 - Estructura inicial de directorios (`apps/`, `packages/`, `docs/`, `mock-data/`, `scripts/`, `prompts/`).
 - Documentación inicial de estructura bajo `docs/` (`PROJECT_BIBLE`, `BUSINESS`, `ARCHITECTURE`, `DATABASE`, `API`, `ADR`, `SPRINTS`, `UX`, `CHANGELOG`).

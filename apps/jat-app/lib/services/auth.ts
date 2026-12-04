@@ -100,6 +100,17 @@ export async function loginWithCredentials(
     };
   }
 
+  if (profile?.is_active === false) {
+    await supabase.auth.signOut({ scope: 'local' });
+    return {
+      success: false,
+      user: null,
+      role: null,
+      profile: null,
+      error: 'Su cuenta ha sido desactivada. Comuníquese con administración.',
+    };
+  }
+
   const role = profile?.role || data.user.user_metadata?.role || 'CLIENT_USER';
 
   return {

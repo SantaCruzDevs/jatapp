@@ -35,6 +35,8 @@ function LoginFormContent() {
         setErrorMsg('Su cuenta no tiene un perfil activo asociado. Por favor comuníquese con administración.');
       } else if (errorParam === 'unauthorized_role') {
         setErrorMsg('Su rol no tiene permisos para acceder a esa sección.');
+      } else if (errorParam === 'account_disabled') {
+        setErrorMsg('Su cuenta ha sido desactivada. Comuníquese con administración.');
       } else if (resetParam === 'true') {
         setInfoMsg('¡Contraseña actualizada exitosamente! Por favor ingrese con sus nuevas credenciales.');
       }

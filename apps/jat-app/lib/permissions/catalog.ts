@@ -129,3 +129,43 @@ export function isPermissionApplicableToRole(
   const def = GRANULAR_PERMISSIONS_CATALOG[permissionKey];
   return def.allowedRoles.includes(role as UserRole);
 }
+
+/**
+ * Semántica oficial de permisos granulares para SUPERVISOR (D-040):
+ * 1. Las reglas estructurales prevalecen siempre (si structuralAllowed = false -> denegado).
+ * 2. Si la funcionalidad NO está registrada como permiso granular restringible para SUPERVISOR,
+ *    queda permitida por defecto (no bloquea nuevas funcionalidades).
+ * 3. Si SÍ está registrada en el catálogo para SUPERVISOR, queda denegada por defecto y solo
+ *    se habilita si ADMIN la activó explícitamente en `grantedKeys`.
+ */
+export function evaluateSupervisorPermission(params: {
+  permissionKey: string;
+  grantedKeys: ReadonlySet<string> | readonly string[];
+  structuralAllowed: boolean;
+  isAccountActive?: boolean;
+}): { allowed: boolean; reason: string } {
+  const { permissionKey, grantedKeys, structuralAllowed, isAccountActive = true } = params;
+
+  // Precedencia 1: Estado de cuenta
+  if (!isAccountActive) {
+    return { allowed: false, reason: 'Cuenta desactivada.' };
+  }
+
+  // Precedencia 2 & 3: Reglas estructurales y ámbito
+  if (!structuralAllowed) {
+    return { allowed: false, reason: 'Prohibición estructural del rol prevalece sobre permisos granulares.' };
+  }
+
+  // Precedencia 4: Restricción granular explícita si la clave existe para SUPERVISOR
+  if (isValidPermissionKey(permissionKey) && isPermissionApplicableToRole('SUPERVISOR', permissionKey)) {
+    const hasGrant = Array.isArray(grantedKeys)
+      ? grantedKeys.includes(permissionKey)
+      : (grantedKeys as ReadonlySet<string>).has(permissionKey);
+    return hasGrant
+      ? { allowed: true, reason: 'Habilitado explícitamente por ADMIN en user_permissions.' }
+      : { allowed: false, reason: `Restringido por catálogo granular (${permissionKey}) hasta activación por ADMIN.` };
+  }
+
+  // Clave ausente del catálogo -> sin restricción granular configurada -> permitido por defecto
+  return { allowed: true, reason: 'Sin restricción granular configurada en catálogo.' };
+}

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
 import {
   createCorporateRide,
@@ -17,7 +18,10 @@ import {
  */
 export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate requester
+    // 1. Authenticate requester & verify active account / non-revoked JWT
+    const activeCheck = await requireActiveApiUser('api/company/rides');
+    if (!activeCheck.ok) return activeCheck.response;
+
     const supabase = await createServerClient();
     const {
       data: { user },
@@ -181,20 +185,12 @@ export async function POST(request: NextRequest) {
  */
 export async function GET() {
   try {
-    const supabase = await createServerClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
-
-    if (authErr || !user) {
-      return NextResponse.json(
-        { error: 'Sesión no válida o expirada.' },
-        { status: 401 }
-      );
+    const activeCheck = await requireActiveApiUser('api/company/rides');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    const context = await getCorporatePortalContext(user.id);
+    const context = await getCorporatePortalContext(activeCheck.ctx.userId);
     if (!context) {
       return NextResponse.json(
         { error: 'Usuario no vinculado a una empresa autorizada.' },

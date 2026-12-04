@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 
 export async function POST(req: Request) {
   try {
-    const supabase = await createClient();
-    const { data: authData } = await supabase.auth.getUser();
-
-    if (!authData.user) {
-      return NextResponse.json({ success: false, error: 'No autorizado.' }, { status: 401 });
+    const activeCheck = await requireActiveApiUser('api/companies/send-liquidation-email');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    const pwdCheck = await assertPasswordChangeNotRequired(authData.user.id, supabase);
+    const supabase = await createClient();
+    const userId = activeCheck.ctx.userId;
+
+    const pwdCheck = await assertPasswordChangeNotRequired(userId, supabase);
     if (pwdCheck.blocked) {
       return NextResponse.json({ success: false, error: pwdCheck.error }, { status: 403 });
     }
@@ -34,7 +36,7 @@ export async function POST(req: Request) {
       const { data: compUser } = await supabase
         .from('company_users')
         .select('id')
-        .eq('profile_id', authData.user.id)
+        .eq('profile_id', userId)
         .eq('company_id', company_id)
         .single();
 

@@ -1,25 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 
 export async function POST(req: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: authData, error: authErr } = await supabaseServer.auth.getUser();
-
-    if (authErr || !authData.user) {
-      return NextResponse.json({ success: false, error: 'Acceso denegado: Usuario no autenticado.' }, { status: 401 });
+    const activeCheck = await requireActiveApiUser('api/admin/backups/toggle-permanent');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    const userId = authData.user.id;
-    const { data: profile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', userId)
-      .single();
-
-    const userRole = profile?.role || 'CLIENT_USER';
+    const userRole = activeCheck.ctx.role || 'CLIENT_USER';
 
     // ONLY SUPERADMIN is allowed to toggle permanent retention flag
     if (userRole !== 'SUPERADMIN') {
@@ -39,17 +28,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/backups/toggle-permanent') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json({ success: false, error: 'Credenciales del servidor no configuradas.' }, { status: 500 });
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
     const { data: updated, error: updateErr } = await supabaseAdmin
       .from('system_backups')

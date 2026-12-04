@@ -1,33 +1,16 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { UserRole } from '@/types/database.types';
 
 export async function GET() {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: { user } } = await supabaseServer.auth.getUser();
-    if (!user) {
-      return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
+    const activeCheck = await requireActiveApiUser('api/admin/settings');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/settings') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json({
-        ticketFormat: 'detailed',
-        companyPortalEnabled: false,
-        preSettlementsEnabled: false,
-        allowAdminBackup: false,
-      });
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
     // 1. Fetch Ticket Format setting (legacy user_permissions fallback)
     const { data: ticketData } = await supabaseAdmin
@@ -108,32 +91,14 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate requester via session cookies
+    // 1. Authenticate requester & verify active account + token_valid_after
+    const activeCheck = await requireActiveApiUser('api/admin/settings');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
+    }
+
+    const activeRole = activeCheck.ctx.role as UserRole;
     const supabaseServer = await createServerClient();
-    const { data: { user: requester } } = await supabaseServer.auth.getUser();
-
-    if (!requester) {
-      return NextResponse.json(
-        { error: 'Usuario no autenticado. Por favor inicie sesión.' },
-        { status: 401 }
-      );
-    }
-
-    // 2. Fetch requester's authoritative profile role
-    const { data: requesterProfile, error: profileErr } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    if (profileErr || !requesterProfile) {
-      return NextResponse.json(
-        { error: 'No se pudo verificar el perfil del usuario solicitante.' },
-        { status: 403 }
-      );
-    }
-
-    const activeRole = requesterProfile.role as UserRole;
 
     // Strict Authorization: ONLY SUPERADMIN (Soporte) can modify global system settings
     if (activeRole !== 'SUPERADMIN') {

@@ -11,6 +11,12 @@ export interface Profile {
   role: UserRole;
   avatar_url: string | null;
   must_change_password?: boolean;
+  is_active?: boolean;
+  deactivated_at?: string | null;
+  deactivated_by?: string | null;
+  deactivation_reason?: string | null;
+  reactivated_at?: string | null;
+  reactivated_by?: string | null;
   created_at: string;
   updated_at: string;
 }

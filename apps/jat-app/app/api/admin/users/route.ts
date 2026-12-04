@@ -1,64 +1,27 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import {
+  canAccessUserManagement,
+  canAssignTargetRole,
+  getVisibleRolesForActor,
+} from '@/lib/rbac/user-management';
 import { UserRole } from '@/types/database.types';
 
 export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate requester via session cookies
-    const supabaseServer = await createServerClient();
-    const { data: { user: requester } } = await supabaseServer.auth.getUser();
+    const auth = await requireActiveApiUser('api/admin/users');
+    if (!auth.ok) return auth.response;
 
-    if (!requester) {
-      return NextResponse.json(
-        { error: 'Usuario no autenticado. Por favor inicie sesión.' },
-        { status: 401 }
-      );
-    }
-
-    // 2. Fetch requester's authoritative profile role from public.profiles
-    const { data: requesterProfile, error: profileErr } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    if (profileErr || !requesterProfile) {
-      return NextResponse.json(
-        { error: 'No se pudo verificar el perfil del usuario solicitante.' },
-        { status: 403 }
-      );
-    }
-
-    const activeRole = requesterProfile.role as UserRole;
+    const { ctx, supabaseAdmin } = auth;
+    const activeRole = ctx.role;
 
     // RBAC: Only SUPERADMIN, ADMIN, and SUPERVISOR can manage/create users or driver profiles
-    if (!['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(activeRole)) {
+    if (!canAccessUserManagement(activeRole)) {
       return NextResponse.json(
         { error: 'Permiso denegado: Su rol no posee privilegios para administrar usuarios.' },
         { status: 403 }
       );
     }
-
-    // Initialize Supabase Admin Client using Service Role Key (Server-Side Only)
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/users') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json(
-        { error: 'Error de configuración del servidor: Service Role Key no configurada.' },
-        { status: 500 }
-      );
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
 
     const body = await request.json();
 
@@ -205,7 +168,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // RBAC Hierarchy Checks
+    // RBAC Hierarchy Checks (server-side authoritative)
     const allowedRoles: UserRole[] = ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'DRIVER', 'CLIENT_USER'];
     if (!allowedRoles.includes(targetRole)) {
       return NextResponse.json(
@@ -214,17 +177,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (activeRole === 'SUPERVISOR' && !['OPERATOR', 'DRIVER', 'CLIENT_USER'].includes(targetRole)) {
+    const roleCheck = canAssignTargetRole(activeRole, targetRole);
+    if (!roleCheck.allowed) {
       return NextResponse.json(
-        { error: 'Permiso denegado: Un Supervisor solo puede crear usuarios operativos (Operador, Motoquero, Cliente).' },
-        { status: 403 }
-      );
-    }
-
-    // Strict Prohibition: SUPERADMIN creation is disabled in system API
-    if (targetRole === 'SUPERADMIN') {
-      return NextResponse.json(
-        { error: 'Permiso denegado: No está permitido crear nuevos usuarios con el rol interno Soporte (SUPERADMIN).' },
+        { error: roleCheck.reason || 'Permiso denegado para crear este rol.' },
         { status: 403 }
       );
     }
@@ -334,6 +290,27 @@ export async function POST(request: NextRequest) {
       createdDriverData = driverData;
     }
 
+    // Registrar auditoría de creación (sin contraseñas ni tokens); revertir creación si falla la auditoría
+    const { error: auditErr } = await supabaseAdmin.from('user_lifecycle_audit_log').insert({
+      target_profile_id: newUserId,
+      actor_profile_id: ctx.userId,
+      action: 'CREATED',
+      new_values: { role: targetRole, full_name: full_name.trim(), is_active: true },
+      metadata: {
+        has_driver_record: targetRole === 'DRIVER',
+        movil_number: createdDriverData?.movil_number ?? null,
+      },
+    });
+
+    if (auditErr) {
+      await supabaseAdmin.from('profiles').delete().eq('id', newUserId);
+      await supabaseAdmin.auth.admin.deleteUser(newUserId);
+      return NextResponse.json(
+        { error: `Error al registrar auditoría de creación: ${auditErr.message}. Operación revertida.` },
+        { status: 500 }
+      );
+    }
+
     return NextResponse.json({
       message: targetRole === 'DRIVER'
         ? `Motoquero Móvil #${createdDriverData?.movil_number || movil_number} y usuario registrado exitosamente.`
@@ -351,45 +328,58 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: { user: requester } } = await supabaseServer.auth.getUser();
+    const auth = await requireActiveApiUser('api/admin/users');
+    if (!auth.ok) return auth.response;
 
-    if (!requester) {
-      return NextResponse.json(
-        { error: 'Usuario no autenticado.' },
-        { status: 401 }
-      );
-    }
+    const { ctx, supabaseAdmin } = auth;
+    const activeRole = ctx.role;
 
-    const { data: requesterProfile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    if (!requesterProfile || !['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(requesterProfile.role)) {
+    if (!canAccessUserManagement(activeRole)) {
       return NextResponse.json(
         { error: 'Permiso denegado: Su rol no posee privilegios para consultar usuarios.' },
         { status: 403 }
       );
     }
 
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/users') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const visibleRoles = getVisibleRolesForActor(activeRole);
 
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json(
-        { error: 'Service Role Key no configurada.' },
-        { status: 500 }
-      );
+    const { searchParams } = new URL(request.url);
+    const requestedRole = searchParams.get('role');
+    const search = (searchParams.get('search') || '').trim();
+    const page = Math.max(1, Number(searchParams.get('page') || 1));
+    const perPage = Math.min(200, Math.max(1, Number(searchParams.get('perPage') || 100)));
+    const from = (page - 1) * perPage;
+    const to = from + perPage - 1;
+
+    // Nunca confiar en filtros del frontend fuera del alcance del actor
+    const effectiveRoles =
+      requestedRole && requestedRole !== 'ALL'
+        ? visibleRoles.filter((r) => r === requestedRole)
+        : visibleRoles;
+
+    if (effectiveRoles.length === 0) {
+      return NextResponse.json({ users: [], emails: {}, total: 0, page, perPage });
     }
 
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    let query = supabaseAdmin
+      .from('profiles')
+      .select('*, driver:drivers!drivers_profile_id_fkey(*)', { count: 'exact' })
+      .in('role', effectiveRoles)
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (search) {
+      query = query.or(`full_name.ilike.%${search}%,phone.ilike.%${search}%`);
+    }
+
+    const { data: profilesData, error: profErr, count } = await query;
+    if (profErr) {
+      return NextResponse.json({ error: profErr.message }, { status: 500 });
+    }
+
+    const allowedIds = new Set((profilesData || []).map((p: { id: string }) => p.id));
 
     const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.listUsers({
       page: 1,
@@ -402,12 +392,39 @@ export async function GET() {
 
     const emails: Record<string, string> = {};
     for (const u of authData.users) {
-      if (u.id && u.email) {
+      if (u.id && u.email && allowedIds.has(u.id)) {
         emails[u.id] = u.email;
       }
     }
 
-    return NextResponse.json({ emails });
+    const { data: companyUserData } = await supabaseAdmin
+      .from('company_users')
+      .select('profile_id, company:companies(id, business_name, trade_name, nit)')
+      .in('profile_id', Array.from(allowedIds));
+
+    const companyMap: Record<string, unknown> = {};
+    if (companyUserData) {
+      for (const cu of companyUserData as Array<{ profile_id?: string; company?: unknown }>) {
+        if (cu.profile_id && cu.company) {
+          companyMap[cu.profile_id] = cu.company;
+        }
+      }
+    }
+
+    const users = (profilesData || []).map((p: Record<string, unknown> & { id: string; driver?: unknown }) => ({
+      ...p,
+      email: emails[p.id] || null,
+      driver: Array.isArray(p.driver) ? p.driver[0] || null : p.driver || null,
+      company: companyMap[p.id] || null,
+    }));
+
+    return NextResponse.json({
+      users,
+      emails,
+      total: count ?? users.length,
+      page,
+      perPage,
+    });
   } catch (err: unknown) {
     const error = err as Error;
     return NextResponse.json({ error: error.message }, { status: 500 });

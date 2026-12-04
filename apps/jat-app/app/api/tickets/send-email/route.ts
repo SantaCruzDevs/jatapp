@@ -2,30 +2,24 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getDigitalTicketByCode, formatPaymentMethodLabel } from '@/lib/services/tickets';
 import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 
 export async function POST(req: Request) {
   try {
-    const supabase = await createClient();
-    const { data: authData } = await supabase.auth.getUser();
-
-    if (!authData.user) {
-      return NextResponse.json({ success: false, error: 'No autorizado.' }, { status: 401 });
+    const activeCheck = await requireActiveApiUser('api/tickets/send-email');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', authData.user.id)
-      .single();
-
-    if (!profile?.role || !['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(profile.role)) {
+    if (!['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(activeCheck.ctx.role)) {
       return NextResponse.json(
         { success: false, error: 'Permiso denegado: Solo personal operativo autorizado puede enviar comprobantes.' },
         { status: 403 }
       );
     }
 
-    const pwdCheck = await assertPasswordChangeNotRequired(authData.user.id, supabase);
+    const supabase = await createClient();
+    const pwdCheck = await assertPasswordChangeNotRequired(activeCheck.ctx.userId, supabase);
     if (pwdCheck.blocked) {
       return NextResponse.json({ success: false, error: pwdCheck.error }, { status: 403 });
     }
@@ -134,7 +128,7 @@ export async function POST(req: Request) {
           provider_message_id: providerMsgId,
           error_message: errorMessage,
           sent_at: deliveryStatus === 'sent' ? new Date().toISOString() : null,
-          created_by: authData.user.id,
+          created_by: activeCheck.ctx.userId,
         },
       ])
       .select('id')

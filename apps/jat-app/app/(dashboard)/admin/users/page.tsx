@@ -2,7 +2,23 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
-import { getProfiles, updateProfile, updateProfileRole, createUser, completeDriverProfile, formatProfileError, ProfileWithDriver } from '@/lib/services/users';
+import {
+  getProfiles,
+  updateProfile,
+  updateProfileRole,
+  createUser,
+  completeDriverProfile,
+  resetUserPassword,
+  deactivateUser,
+  reactivateUser,
+  formatProfileError,
+  ProfileWithDriver,
+} from '@/lib/services/users';
+import {
+  canManageTargetUser,
+  getVisibleRolesForActor,
+  getCreatableRolesForActor,
+} from '@/lib/rbac/user-management';
 import { getNextAvailableMovilNumber } from '@/lib/services/drivers';
 import { uploadAvatar, deleteAvatar, validateAvatarFile, resolveAvatarUrl } from '@/lib/services/storage';
 import { createClient } from '@/lib/supabase/client';
@@ -28,7 +44,10 @@ import {
   FileText,
   Camera,
   Trash2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  KeyRound,
+  UserX,
+  UserCheck
 } from 'lucide-react';
 
 export default function UsersAdminPage() {
@@ -88,29 +107,84 @@ export default function UsersAdminPage() {
   const [completeVehiclePlate, setCompleteVehiclePlate] = useState<string>('');
   const [completeZone, setCompleteZone] = useState<string>('');
   const [completing, setCompleting] = useState<boolean>(false);
+  const [lifecycleLoadingId, setLifecycleLoadingId] = useState<string | null>(null);
+  const [tempPasswordBanner, setTempPasswordBanner] = useState<{ email: string; password: string } | null>(null);
 
-  // Security Helper: Determine if active user can edit target profile
-  const canEditProfile = (targetProf: ProfileWithDriver): boolean => {
-    if (targetProf.role === 'SUPERADMIN') {
-      return activeUserId === targetProf.id;
+  // Security Helpers: Delegados al catálogo compartido de 3 dimensiones (acceso, alcance, capacidad)
+  const canEditProfile = (targetProf: ProfileWithDriver): boolean =>
+    canManageTargetUser({
+      actorRole: activeUserRole,
+      actorId: activeUserId,
+      targetRole: targetProf.role,
+      targetId: targetProf.id,
+      action: 'edit_profile',
+    }).allowed;
+
+  const canChangeRole = (targetProf: ProfileWithDriver): boolean =>
+    canManageTargetUser({
+      actorRole: activeUserRole,
+      actorId: activeUserId,
+      targetRole: targetProf.role,
+      targetId: targetProf.id,
+      action: 'change_role',
+    }).allowed;
+
+  const canResetPassword = (targetProf: ProfileWithDriver): boolean =>
+    canManageTargetUser({
+      actorRole: activeUserRole,
+      actorId: activeUserId,
+      targetRole: targetProf.role,
+      targetId: targetProf.id,
+      action: 'reset_password',
+    }).allowed;
+
+  const canToggleActive = (targetProf: ProfileWithDriver): boolean =>
+    canManageTargetUser({
+      actorRole: activeUserRole,
+      actorId: activeUserId,
+      targetRole: targetProf.role,
+      targetId: targetProf.id,
+      action: targetProf.is_active === false ? 'reactivate' : 'deactivate',
+    }).allowed;
+
+  const handleResetPasswordAction = async (targetProf: ProfileWithDriver) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setTempPasswordBanner(null);
+    setLifecycleLoadingId(targetProf.id);
+    try {
+      const res = await resetUserPassword(targetProf.id);
+      setTempPasswordBanner({
+        email: targetProf.email || targetProf.full_name,
+        password: res.temporary_password,
+      });
+      setSuccessMsg(res.message);
+      await fetchUsers();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'No se pudo restablecer la contraseña.');
+    } finally {
+      setLifecycleLoadingId(null);
     }
-    if (targetProf.role === 'ADMIN') {
-      return activeUserRole === 'SUPERADMIN' || activeUserId === targetProf.id;
-    }
-    if (targetProf.role === 'SUPERVISOR') {
-      return ['SUPERADMIN', 'ADMIN'].includes(activeUserRole || '') || activeUserId === targetProf.id;
-    }
-    return ['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(activeUserRole || '') || activeUserId === targetProf.id;
   };
 
-  // Security Helper: Determine if active user can change target profile's role
-  const canChangeRole = (targetProf: ProfileWithDriver): boolean => {
-    if (!activeUserRole) return false;
-    if (targetProf.id === activeUserId) return false;
-    if (targetProf.role === 'SUPERADMIN') return false;
-    if (targetProf.role === 'ADMIN' && activeUserRole !== 'SUPERADMIN') return false;
-    if (activeUserRole === 'SUPERVISOR') return true;
-    return ['SUPERADMIN', 'ADMIN'].includes(activeUserRole);
+  const handleToggleActiveAction = async (targetProf: ProfileWithDriver) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLifecycleLoadingId(targetProf.id);
+    try {
+      if (targetProf.is_active === false) {
+        await reactivateUser(targetProf.id);
+        setSuccessMsg(`Cuenta de ${targetProf.full_name} reactivada exitosamente.`);
+      } else {
+        await deactivateUser(targetProf.id, 'Desactivación administrativa desde Usuarios & Roles');
+        setSuccessMsg(`Cuenta de ${targetProf.full_name} desactivada (historial preservado).`);
+      }
+      await fetchUsers();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'No se pudo actualizar el estado de la cuenta.');
+    } finally {
+      setLifecycleLoadingId(null);
+    }
   };
 
   // Load active user profile role
@@ -377,12 +451,16 @@ export default function UsersAdminPage() {
     setSuccessMsg(null);
 
     try {
-      // 1. Update basic info if changed
-      if (editName !== editingProfile.full_name || editPhone !== (editingProfile.phone || '')) {
-        await updateProfile(editingProfile.id, {
-          full_name: editName,
-          phone: editPhone || null,
-        });
+      // 1. Update basic info if changed (only dirty fields)
+      const profilePayload: { full_name?: string; phone?: string | null } = {};
+      if (editName !== editingProfile.full_name) {
+        profilePayload.full_name = editName;
+      }
+      if (editPhone !== (editingProfile.phone || '')) {
+        profilePayload.phone = editPhone || null;
+      }
+      if (Object.keys(profilePayload).length > 0) {
+        await updateProfile(editingProfile.id, profilePayload);
       }
 
       // 2. Update role if changed
@@ -455,6 +533,23 @@ export default function UsersAdminPage() {
           </div>
         )}
 
+        {tempPasswordBanner && (
+          <div className="p-4 bg-amber-950/80 border border-amber-700 text-amber-100 rounded-xl text-xs flex items-center justify-between shadow-lg">
+            <div className="flex items-center gap-3">
+              <KeyRound className="w-4 h-4 text-amber-400 flex-shrink-0" />
+              <span>
+                Contraseña temporal de único uso para <strong>{tempPasswordBanner.email}</strong>:{' '}
+                <code className="px-2 py-0.5 bg-[#0F172A] rounded border border-amber-800 text-[#FDDE12] font-mono select-all">
+                  {tempPasswordBanner.password}
+                </code>
+              </span>
+            </div>
+            <button onClick={() => setTempPasswordBanner(null)} className="text-amber-300 hover:text-amber-100">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Filter and Control Bar */}
         <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
           <form onSubmit={handleSearchSubmit} className="flex items-center gap-3 flex-1 max-w-md">
@@ -486,12 +581,11 @@ export default function UsersAdminPage() {
                 className="bg-transparent text-xs font-semibold text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="ALL" className="bg-[#1E293B] text-slate-200">Todos los Roles</option>
-                <option value="SUPERADMIN" className="bg-[#1E293B] text-slate-200">Soporte</option>
-                <option value="ADMIN" className="bg-[#1E293B] text-slate-200">Administrador</option>
-                <option value="SUPERVISOR" className="bg-[#1E293B] text-slate-200">Supervisor</option>
-                <option value="OPERATOR" className="bg-[#1E293B] text-slate-200">Operador</option>
-                <option value="DRIVER" className="bg-[#1E293B] text-slate-200">Motoquero</option>
-                <option value="CLIENT_USER" className="bg-[#1E293B] text-slate-200">Empresa / Cliente</option>
+                {getVisibleRolesForActor(activeUserRole).map((r) => (
+                  <option key={r} value={r} className="bg-[#1E293B] text-slate-200">
+                    {r === 'SUPERADMIN' ? 'Soporte' : r === 'ADMIN' ? 'Administrador' : r === 'SUPERVISOR' ? 'Supervisor' : r === 'OPERATOR' ? 'Operador' : r === 'DRIVER' ? 'Motoquero' : 'Empresa / Cliente'}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -570,7 +664,18 @@ export default function UsersAdminPage() {
                       </td>
 
                       <td className="px-6 py-4">
-                        {getRoleBadge(prof.role)}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {getRoleBadge(prof.role)}
+                          {prof.is_active === false ? (
+                            <span className="bg-rose-950/80 text-rose-300 border border-rose-800 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
+                              Desactivado
+                            </span>
+                          ) : (
+                            <span className="bg-emerald-950/60 text-emerald-300 border border-emerald-800/60 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
+                              Activo
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Driver Status Column */}
@@ -623,20 +728,50 @@ export default function UsersAdminPage() {
                       </td>
 
                       <td className="px-6 py-4 text-right">
-                        {canEditProfile(prof) ? (
-                          <button
-                            onClick={() => openEditModal(prof)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#334155] hover:bg-[#475569] text-white rounded-lg transition-colors font-medium text-xs font-heading"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 text-[#FDDE12]" />
-                            <span>Editar Rol / Datos</span>
-                          </button>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800/80 border border-slate-700 text-slate-400 rounded-lg text-[11px] font-medium cursor-not-allowed" title="Protegido por políticas de seguridad de roles">
-                            <Lock className="w-3 h-3 text-slate-500" />
-                            <span>Protegido</span>
-                          </span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          {canEditProfile(prof) ? (
+                            <button
+                              onClick={() => openEditModal(prof)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#334155] hover:bg-[#475569] text-white rounded-lg transition-colors font-medium text-xs font-heading"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#FDDE12]" />
+                              <span>Editar</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800/80 border border-slate-700 text-slate-400 rounded-lg text-[11px] font-medium cursor-not-allowed" title="Protegido por políticas de seguridad de roles">
+                              <Lock className="w-3 h-3 text-slate-500" />
+                              <span>Protegido</span>
+                            </span>
+                          )}
+
+                          {canResetPassword(prof) && (
+                            <button
+                              onClick={() => handleResetPasswordAction(prof)}
+                              disabled={lifecycleLoadingId === prof.id}
+                              title="Restablecer contraseña temporal"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-300 rounded-lg transition-colors text-xs font-medium disabled:opacity-50"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Clave</span>
+                            </button>
+                          )}
+
+                          {canToggleActive(prof) && (
+                            <button
+                              onClick={() => handleToggleActiveAction(prof)}
+                              disabled={lifecycleLoadingId === prof.id}
+                              title={prof.is_active === false ? 'Reactivar cuenta' : 'Desactivar cuenta (preserva historial)'}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 border rounded-lg transition-colors text-xs font-medium disabled:opacity-50 ${
+                                prof.is_active === false
+                                  ? 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-700 text-emerald-300'
+                                  : 'bg-rose-950/50 hover:bg-rose-900/70 border-rose-800 text-rose-300'
+                              }`}
+                            >
+                              {prof.is_active === false ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />}
+                              <span>{prof.is_active === false ? 'Reactivar' : 'Desactivar'}</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -774,16 +909,11 @@ export default function UsersAdminPage() {
                   onChange={(e) => setCreateRole(e.target.value as UserRole)}
                   className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#FDDE12] cursor-pointer font-medium"
                 >
-                  <option value="CLIENT_USER">Empresa / Cliente</option>
-                  <option value="DRIVER">Motoquero</option>
-                  <option value="OPERATOR">Operador</option>
-
-                  {['SUPERADMIN', 'ADMIN'].includes(activeUserRole || '') && (
-                    <option value="SUPERVISOR">Supervisor</option>
-                  )}
-                  {['SUPERADMIN', 'ADMIN'].includes(activeUserRole || '') && (
-                    <option value="ADMIN">Administrador</option>
-                  )}
+                  {getCreatableRolesForActor(activeUserRole).map((r) => (
+                    <option key={r} value={r}>
+                      {r === 'ADMIN' ? 'Administrador' : r === 'SUPERVISOR' ? 'Supervisor' : r === 'OPERATOR' ? 'Operador' : r === 'DRIVER' ? 'Motoquero' : 'Empresa / Cliente'}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1103,16 +1233,11 @@ export default function UsersAdminPage() {
                   onChange={(e) => setEditRole(e.target.value as UserRole)}
                   className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#FDDE12] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed font-medium"
                 >
-                  <option value="CLIENT_USER">Empresa / Cliente</option>
-                  <option value="DRIVER">Motoquero</option>
-                  <option value="OPERATOR">Operador</option>
-
-                  {['SUPERADMIN', 'ADMIN'].includes(activeUserRole || '') && (
-                    <option value="SUPERVISOR">Supervisor</option>
-                  )}
-                  {['SUPERADMIN', 'ADMIN'].includes(activeUserRole || '') && (
-                    <option value="ADMIN">Administrador</option>
-                  )}
+                  {getCreatableRolesForActor(activeUserRole).map((r) => (
+                    <option key={r} value={r}>
+                      {r === 'ADMIN' ? 'Administrador' : r === 'SUPERVISOR' ? 'Supervisor' : r === 'OPERATOR' ? 'Operador' : r === 'DRIVER' ? 'Motoquero' : 'Empresa / Cliente'}
+                    </option>
+                  ))}
                   {editingProfile?.role === 'SUPERADMIN' && (
                     <option value="SUPERADMIN" disabled>Soporte (Lectura únicamente)</option>
                   )}

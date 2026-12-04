@@ -81,16 +81,22 @@ export async function getRides(filters?: { status?: RideStatus; search?: string 
     const numMovil = parseInt(term.replace(/\D/g, ''), 10);
     const searchMovil = !isNaN(numMovil) && numMovil > 0 ? numMovil : null;
 
-    // Search matching driver IDs by profile name or movil_number
-    let driverQuery = supabase.from('drivers').select('id, movil_number, profile:profiles(full_name)');
+    // Search matching driver IDs via minimal RPC get_driver_display_names (sin exponer profiles de DRIVER)
+    let matchedDriverIds: string[] = [];
     if (searchMovil) {
-      driverQuery = driverQuery.or(`movil_number.eq.${searchMovil}`);
+      const { data: matchedDrivers } = await supabase
+        .from('drivers')
+        .select('id')
+        .eq('movil_number', searchMovil);
+      matchedDriverIds = (matchedDrivers || []).map((d) => d.id);
     } else {
-      driverQuery = driverQuery.filter('profile.full_name', 'ilike', `%${term}%`);
+      const { data: matchedDrivers, error: rpcErr } = await supabase.rpc('get_driver_display_names', {
+        p_search: term,
+      });
+      if (!rpcErr && Array.isArray(matchedDrivers)) {
+        matchedDriverIds = matchedDrivers.map((d: { driver_id: string }) => d.driver_id);
+      }
     }
-
-    const { data: matchedDrivers } = await driverQuery;
-    const matchedDriverIds = (matchedDrivers || []).map((d) => d.id);
 
     let orConditions = `ride_code.ilike.%${term}%,requester_person.ilike.%${term}%,requester_company.ilike.%${term}%,pickup_address.ilike.%${term}%,destination_address.ilike.%${term}%`;
     if (matchedDriverIds.length > 0) {

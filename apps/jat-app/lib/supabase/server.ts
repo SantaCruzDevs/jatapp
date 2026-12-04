@@ -5,12 +5,19 @@ import { assertSafeSupabaseUrl } from './env-guard';
 export async function createClient() {
   const cookieStore = await cookies();
 
-  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co'; (sin validación de entorno, permitía conexión accidental a Producción)
-  const supabaseUrl = assertSafeSupabaseUrl(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co',
-    'server-client'
-  );
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
+  // Original: const supabaseUrl = assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co', 'server-client');
+  // Original: const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key';
+  // Motivo del reemplazo: fail-closed sin fallbacks placeholder, consistente con client.ts y middleware.ts.
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!rawUrl || !supabaseAnonKey) {
+    throw new Error(
+      '[JATapp ENV] Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY (server-client)'
+    );
+  }
+
+  const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'server-client');
 
   return createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {

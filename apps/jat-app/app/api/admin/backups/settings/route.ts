@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 import { assertBackupAccess } from '@/lib/services/backup-access';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 
 export async function GET(req: NextRequest) {
   try {
@@ -66,21 +66,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const supabaseServer = await createServerClient();
-    const { data: authData, error: authErr } = await supabaseServer.auth.getUser();
-
-    if (authErr || !authData.user) {
-      return NextResponse.json({ success: false, error: 'Acceso denegado: Usuario no autenticado.' }, { status: 401 });
+    const activeCheck = await requireActiveApiUser('api/admin/backups/settings');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    const userId = authData.user.id;
-    const { data: profile } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', userId)
-      .single();
-
-    const userRole = profile?.role || 'CLIENT_USER';
+    const userRole = activeCheck.ctx.role || 'CLIENT_USER';
 
     // ONLY SUPERADMIN can update backup scheduler settings
     if (userRole !== 'SUPERADMIN') {
@@ -90,17 +81,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/backups/settings') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json({ success: false, error: 'Credenciales no configuradas.' }, { status: 500 });
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
     const body = await req.json().catch(() => ({}));
     const { BACKUP_SCHEDULER_ENABLED, BACKUP_SCHEDULER_FREQUENCY, BACKUP_RETENTION_DAYS, ALLOW_ADMIN_BACKUP } = body;

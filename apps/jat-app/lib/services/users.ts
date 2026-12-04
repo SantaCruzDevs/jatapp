@@ -1,4 +1,3 @@
-import { createClient as createBrowserClient } from '@/lib/supabase/client';
 import { Profile, Driver, UserRole } from '@/types/database.types';
 
 export interface ProfileWithDriver extends Profile {
@@ -26,70 +25,23 @@ export interface CreateUserData {
 }
 
 export async function getProfiles(filters?: { role?: string; search?: string }): Promise<ProfileWithDriver[]> {
-  const supabase = createBrowserClient();
-  let query = supabase
-    .from('profiles')
-    .select(`
-      *,
-      driver:drivers!drivers_profile_id_fkey(*)
-    `)
-    .order('created_at', { ascending: false });
-
+  const params = new URLSearchParams();
   if (filters?.role && filters.role !== 'ALL') {
-    query = query.eq('role', filters.role);
+    params.set('role', filters.role);
   }
-
   if (filters?.search && filters.search.trim() !== '') {
-    const term = filters.search.trim();
-    query = query.or(`full_name.ilike.%${term}%,phone.ilike.%${term}%`);
+    params.set('search', filters.search.trim());
+  }
+  params.set('perPage', '200');
+
+  const res = await fetch(`/api/admin/users?${params.toString()}`);
+  const json = await res.json();
+
+  if (!res.ok) {
+    throw new Error(json.error || 'Error al obtener usuarios.');
   }
 
-  const { data, error } = await query;
-  if (error) {
-    console.error('Error fetching profiles:', error);
-    throw new Error(`Error al obtener usuarios: ${error.message}`);
-  }
-
-  // Fetch email mapping from admin API
-  let emailMap: Record<string, string> = {};
-  try {
-    const emailRes = await fetch('/api/admin/users');
-    if (emailRes.ok) {
-      const emailJson = await emailRes.json();
-      if (emailJson.emails) {
-        emailMap = emailJson.emails;
-      }
-    }
-  } catch (e) {
-    console.warn('No se pudieron cargar los correos de Auth:', e);
-  }
-
-  // Fetch company mapping for CLIENT_USER profiles
-  let companyMap: Record<string, any> = {};
-  try {
-    const { data: companyUserData } = await supabase
-      .from('company_users')
-      .select('profile_id, company:companies(id, business_name, trade_name, nit)');
-
-    if (companyUserData && companyUserData.length > 0) {
-      for (const cu of companyUserData as any[]) {
-        if (cu.profile_id && cu.company) {
-          companyMap[cu.profile_id] = cu.company;
-        }
-      }
-    }
-  } catch (e) {
-    console.warn('No se pudieron cargar las empresas vinculadas:', e);
-  }
-
-  const formatted: ProfileWithDriver[] = (data || []).map((p: any) => ({
-    ...p,
-    email: emailMap[p.id] || p.email || null,
-    driver: Array.isArray(p.driver) ? (p.driver[0] || null) : (p.driver || null),
-    company: companyMap[p.id] || null,
-  }));
-
-  return formatted;
+  return (json.users || []) as ProfileWithDriver[];
 }
 
 export function formatProfileError(
@@ -161,132 +113,91 @@ export function formatProfileError(
   return 'No se pudo actualizar el usuario. Intenta nuevamente.';
 }
 
-export async function updateProfile(id: string, payload: { full_name?: string; phone?: string | null; avatar_url?: string | null }) {
-  const supabase = createBrowserClient();
+export async function updateProfile(
+  id: string,
+  payload: { full_name?: string; phone?: string | null; avatar_url?: string | null }
+) {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'edit_profile', ...payload }),
+  });
 
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) {
-    throw new Error('Usuario no autenticado.');
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo actualizar el usuario.');
   }
 
-  // Fetch target profile first to check protection rules
-  const { data: targetProfile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', id)
-    .single();
-
-  const { data: currentProfile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  const activeRole = currentProfile?.role;
-  const targetRole = targetProfile?.role;
-
-  // Rule 1: Nobody can modify a SUPERADMIN profile unless it is the SUPERADMIN updating their own profile
-  if (targetRole === 'SUPERADMIN' && user.id !== id) {
-    throw new Error(formatProfileError(new Error('Soporte'), { targetRole: 'SUPERADMIN', activeRole, isSelf: false }));
-  }
-
-  // Rule 2: An ADMIN profile can ONLY be modified by SUPERADMIN or by the ADMIN themselves
-  if (targetRole === 'ADMIN' && user.id !== id && activeRole !== 'SUPERADMIN') {
-    throw new Error(formatProfileError(new Error('ADMIN'), { targetRole: 'ADMIN', activeRole, isSelf: false }));
-  }
-
-  const { data, error } = await supabase
-    .from('profiles')
-    .update({
-      ...payload,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', id)
-    .select()
-    .single();
-
-  if (error) {
-    console.error('Error updating profile:', error);
-    throw new Error(formatProfileError(error, { targetRole, activeRole, isSelf: user.id === id }));
-  }
-
-  return data as Profile;
+  return json.user as Profile;
 }
 
 export async function updateProfileRole(targetUserId: string, newRole: UserRole) {
-  const supabase = createBrowserClient();
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'change_role', role: newRole }),
+  });
 
-  // Validate current user role
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) {
-    throw new Error('Usuario no autenticado.');
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo actualizar el rol del usuario.');
   }
 
-  const isSelf = targetUserId === user.id;
+  return json.user as Profile;
+}
 
-  const { data: currentProfile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
+export async function resetUserPassword(
+  targetUserId: string,
+  temporaryPassword?: string
+): Promise<{ temporary_password: string; message: string }> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'reset_password',
+      ...(temporaryPassword ? { temporary_password: temporaryPassword } : {}),
+    }),
+  });
 
-  const activeRole = currentProfile?.role;
-
-  // Fetch target profile's current role
-  const { data: targetProfile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', targetUserId)
-    .single();
-
-  const targetRole = targetProfile?.role;
-
-  // Rule 3: Prohibit self role change
-  if (isSelf) {
-    throw new Error(formatProfileError(new Error('self'), { isSelf: true, targetRole, newRole, activeRole }));
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo restablecer la contraseña.');
   }
 
-  // Rule 1: SUPERADMIN profile role cannot be modified by anyone
-  if (targetRole === 'SUPERADMIN') {
-    throw new Error(formatProfileError(new Error('SUPERADMIN'), { targetRole: 'SUPERADMIN', newRole, activeRole, isSelf }));
+  return {
+    temporary_password: json.temporary_password,
+    message: json.message,
+  };
+}
+
+export async function deactivateUser(targetUserId: string, reason?: string): Promise<Profile> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'deactivate', reason }),
+  });
+
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo desactivar la cuenta.');
   }
 
-  // Rule 4: Cannot assign SUPERADMIN role
-  if (newRole === 'SUPERADMIN') {
-    throw new Error(formatProfileError(new Error('SUPERADMIN_ASSIGN'), { newRole: 'SUPERADMIN', targetRole, activeRole, isSelf }));
+  return json.user as Profile;
+}
+
+export async function reactivateUser(targetUserId: string): Promise<Profile> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'reactivate' }),
+  });
+
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo reactivar la cuenta.');
   }
 
-  // Rule 2: Only SUPERADMIN can change an ADMIN's role
-  if (targetRole === 'ADMIN' && activeRole !== 'SUPERADMIN') {
-    throw new Error(formatProfileError(new Error('ADMIN_MODIFY'), { targetRole: 'ADMIN', activeRole, newRole, isSelf }));
-  }
-
-  // Rule 5: SUPERVISOR can only assign OPERATOR, DRIVER, CLIENT_USER
-  if (activeRole === 'SUPERVISOR' && !['OPERATOR', 'DRIVER', 'CLIENT_USER'].includes(newRole)) {
-    throw new Error(formatProfileError(new Error('GENERIC_PERM'), { targetRole, newRole, activeRole, isSelf }));
-  }
-
-  // Rule 5: Non-admin users cannot change roles
-  if (!['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(activeRole || '')) {
-    throw new Error(formatProfileError(new Error('GENERIC_PERM'), { targetRole, newRole, activeRole, isSelf }));
-  }
-
-  const { data, error } = await supabase
-    .from('profiles')
-    .update({
-      role: newRole,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', targetUserId)
-    .select()
-    .single();
-
-  if (error) {
-    console.error('Error updating profile role:', error);
-    throw new Error(formatProfileError(error, { targetRole, newRole, activeRole, isSelf }));
-  }
-
-  return data as Profile;
+  return json.user as Profile;
 }
 
 export async function createUser(payload: CreateUserData): Promise<Profile> {

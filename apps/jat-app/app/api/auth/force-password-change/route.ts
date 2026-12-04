@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { validatePasswordComplexity } from '@/lib/utils/password-generator';
 
 /**
@@ -11,22 +12,26 @@ import { validatePasswordComplexity } from '@/lib/utils/password-generator';
  */
 export async function POST(request: NextRequest) {
   try {
-    // 1. Autenticar solicitante mediante cookies de sesión
+    // 1. Autenticar solicitante y verificar cuenta activa + token_valid_after
+    const activeCheck = await requireActiveApiUser('api/auth/force-password-change');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
+    }
+
     const supabaseServer = await createServerClient();
     const {
       data: { user },
-      error: userErr,
     } = await supabaseServer.auth.getUser();
 
-    if (userErr || !user) {
+    if (!user) {
       return NextResponse.json({ error: 'Sesión no válida o expirada. Por favor inicie sesión nuevamente.' }, { status: 401 });
     }
 
     // 2. Consultar perfil para verificar si realmente tiene pendiente el cambio
-    const { data: profile, error: profileErr } = await supabaseServer
+    const { data: profile, error: profileErr } = await activeCheck.supabaseAdmin
       .from('profiles')
       .select('id, full_name, role, must_change_password')
-      .eq('id', user.id)
+      .eq('id', activeCheck.ctx.userId)
       .single();
 
     if (profileErr || !profile) {

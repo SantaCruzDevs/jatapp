@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { UserRole } from '@/types/database.types';
 import { generateSecureTemporaryPassword } from '@/lib/utils/password-generator';
 
@@ -146,34 +145,21 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'ID de empresa inválido o no especificado.' }, { status: 400 });
     }
 
-    // 1. Autenticar solicitante
-    const supabaseServer = await createServerClient();
-    const {
-      data: { user: requester },
-    } = await supabaseServer.auth.getUser();
-
-    if (!requester) {
-      return NextResponse.json({ error: 'Usuario no autenticado. Por favor inicie sesión.' }, { status: 401 });
+    // 1. Autenticar solicitante y verificar cuenta activa + token_valid_after
+    const activeCheck = await requireActiveApiUser('api/admin/companies/credentials');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    // 2. Verificar rol del solicitante en public.profiles
-    const { data: requesterProfile, error: profileErr } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    if (profileErr || !requesterProfile) {
-      return NextResponse.json({ error: 'No se pudo verificar el perfil del solicitante.' }, { status: 403 });
-    }
-
-    const activeRole = requesterProfile.role as UserRole;
+    const activeRole = activeCheck.ctx.role as UserRole;
     if (!['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(activeRole)) {
       return NextResponse.json(
         { error: 'Permiso denegado: Su rol no posee privilegios para consultar credenciales.' },
         { status: 403 }
       );
     }
+
+    const supabaseServer = await createServerClient();
 
     // 3. Consultar datos de la empresa
     const { data: company, error: compErr } = await supabaseServer
@@ -190,24 +176,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const cleanNit = rawNit ? rawNit.replace(/\D/g, '') : null;
     const hasValidNit = Boolean(cleanNit && cleanNit.length >= 5);
 
-    // 4. Instanciar cliente administrativo con Service Role (Server-Side)
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/companies/credentials') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json(
-        { error: 'Error de configuración: Clave de Service Role no disponible en el servidor.' },
-        { status: 500 }
-      );
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
     // 5. Resolución determinista de la cuenta corporativa vinculada
     const resolution = await resolveDeterministicCorporateProfile(supabaseAdmin, companyId, cleanNit);
@@ -279,28 +248,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'ID de empresa inválido o no especificado.' }, { status: 400 });
     }
 
-    // 1. Autenticar solicitante
-    const supabaseServer = await createServerClient();
-    const {
-      data: { user: requester },
-    } = await supabaseServer.auth.getUser();
-
-    if (!requester) {
-      return NextResponse.json({ error: 'Usuario no autenticado. Por favor inicie sesión.' }, { status: 401 });
+    // 1. Autenticar solicitante y verificar cuenta activa + token_valid_after
+    const activeCheck = await requireActiveApiUser('api/admin/companies/credentials');
+    if (!activeCheck.ok) {
+      return activeCheck.response;
     }
 
-    // 2. Verificar rol administrativo estricto (SUPERADMIN o ADMIN)
-    const { data: requesterProfile, error: profileErr } = await supabaseServer
-      .from('profiles')
-      .select('role')
-      .eq('id', requester.id)
-      .single();
-
-    if (profileErr || !requesterProfile) {
-      return NextResponse.json({ error: 'No se pudo verificar el perfil del solicitante.' }, { status: 403 });
-    }
-
-    const activeRole = requesterProfile.role as UserRole;
+    const activeRole = activeCheck.ctx.role as UserRole;
     if (!['SUPERADMIN', 'ADMIN'].includes(activeRole)) {
       return NextResponse.json(
         {
@@ -310,6 +264,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
         { status: 403 }
       );
     }
+
+    const supabaseServer = await createServerClient();
 
     // 3. Parsear acción solicitada
     const body = await request.json().catch(() => ({}));
@@ -348,24 +304,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const syntheticEmail = `${cleanNit}@corp.motojat.com`;
 
-    // 5. Instanciar cliente administrativo con Service Role (Server-Side)
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/companies/credentials') : undefined;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-    if (!supabaseUrl || !serviceRoleKey) {
-      return NextResponse.json(
-        { error: 'Error de configuración: Clave de Service Role no disponible en el servidor.' },
-        { status: 500 }
-      );
-    }
-
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
     // 6. Consultar cuentas corporativas existentes en company_users deterministamente
     const resolution = await resolveDeterministicCorporateProfile(supabaseAdmin, companyId, cleanNit);
@@ -492,27 +431,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
         );
       }
 
-      // 7.5 Invalidar sesiones anteriores activas (revocación global de refresh tokens)
-      try {
-        await supabaseAdmin.auth.admin.signOut(targetUserId, 'global');
-      } catch (signOutErr) {
-        console.warn('[CredentialsAPI:reset] Advertencia al revocar sesiones anteriores:', signOutErr);
-      }
-
-      // 7.6 Reactivar flag must_change_password en public.profiles
-      const { error: updateProfErr } = await supabaseAdmin
-        .from('profiles')
-        .update({
-          must_change_password: true,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', targetUserId);
+      // 7.5 Invalidación transaccional de sesiones previas (token_valid_after = clock_timestamp()) + must_change_password + auditoría atómica
+      const { error: updateProfErr } = await supabaseAdmin.rpc('apply_user_lifecycle_mutation', {
+        p_actor_id: activeCheck.ctx.userId,
+        p_target_id: targetUserId,
+        p_action: 'PASSWORD_RESET',
+        p_metadata: { source: 'corporate_credentials', company_id: companyId, must_change_password: true },
+      });
 
       if (updateProfErr) {
-        console.error('[CredentialsAPI:reset] Error al actualizar flag en profiles:', updateProfErr);
+        console.error('[CredentialsAPI:reset] Error al registrar reset y revocar tokens previos:', updateProfErr);
         return NextResponse.json(
           {
-            error: `La contraseña fue actualizada en Auth pero falló la marca de cambio obligatorio: ${updateProfErr.message}.`,
+            error: `La contraseña fue actualizada en Auth pero falló la marca de cambio obligatorio y revocación: ${updateProfErr.message}.`,
           },
           { status: 500 }
         );
