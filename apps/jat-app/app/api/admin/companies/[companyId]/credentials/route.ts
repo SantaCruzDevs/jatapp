@@ -3,6 +3,12 @@ import { createClient as createServerClient } from '@/lib/supabase/server';
 import { requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { UserRole } from '@/types/database.types';
 import { generateSecureTemporaryPassword } from '@/lib/utils/password-generator';
+import {
+  buildInternalFallbackEmail,
+  isInternalOrSyntheticEmail,
+  normalizeCompanyNit,
+  syncCompanyLoginAliases,
+} from '@/lib/services/corporate-identity';
 
 interface RouteContext {
   params: Promise<{
@@ -17,6 +23,8 @@ interface CorporateProfileCandidate {
   must_change_password?: boolean;
   password_changed_at?: string | null;
   created_at: string;
+  auth_email?: string | null;
+  identity_mode?: 'REAL_EMAIL' | 'INTERNAL_FALLBACK' | 'LEGACY_SYNTHETIC';
 }
 
 type CorporateResolutionResult =
@@ -25,18 +33,24 @@ type CorporateResolutionResult =
   | { status: 'conflict'; error: string; count: number };
 
 /**
- * Resolución determinista de la identidad corporativa vinculada a una empresa.
- * Prioriza la coincidencia unívoca con el correo sintético canónico '{cleanNit}@corp.motojat.com'.
- * Evita selecciones arbitrarias ante múltiples cuentas con rol CLIENT_USER.
+ * Resolución determinista de la identidad corporativa vinculada a una empresa (`D-033`, `D-035`, `D-038`).
+ * Nunca selecciona arbitrariamente por antigüedad ante >1 candidato CLIENT_USER.
  */
 async function resolveDeterministicCorporateProfile(
   supabaseAdmin: any,
   companyId: string,
-  cleanNit: string | null
+  normalizedNit: string | null,
+  realContactEmail: string | null
 ): Promise<CorporateResolutionResult> {
-  const expectedSyntheticEmail = cleanNit ? `${cleanNit}@corp.motojat.com`.toLowerCase() : null;
+  const cleanDigits = normalizedNit ? normalizedNit.replace(/\D/g, '') : null;
+  const expectedLegacyEmail = cleanDigits ? `${cleanDigits}@corp.motojat.com`.toLowerCase() : null;
+  const expectedInternalEmail = buildInternalFallbackEmail(companyId).toLowerCase();
+  const expectedRealEmail =
+    realContactEmail && !isInternalOrSyntheticEmail(realContactEmail)
+      ? realContactEmail.trim().toLowerCase()
+      : null;
 
-  // Consultar vínculos en company_users ordenados por fecha de creación ascendente
+  // Consultar vínculos en company_users
   const { data: links, error: linksErr } = await (supabaseAdmin as any)
     .from('company_users')
     .select('profile_id, created_at, profiles(id, full_name, role, must_change_password, password_changed_at, created_at)')
@@ -48,22 +62,18 @@ async function resolveDeterministicCorporateProfile(
     throw new Error(`Error al consultar usuarios vinculados a la empresa: ${linksErr.message}`);
   }
 
-  // Filtrar perfiles con rol CLIENT_USER
   const clientCandidates: CorporateProfileCandidate[] = [];
-  const typedLinks = (links as any[]) || [];
-  if (typedLinks.length > 0) {
-    for (const link of typedLinks) {
-      const p = link.profiles as any;
-      if (p && p.role === 'CLIENT_USER') {
-        clientCandidates.push({
-          id: p.id,
-          full_name: p.full_name,
-          role: p.role,
-          must_change_password: p.must_change_password,
-          password_changed_at: p.password_changed_at,
-          created_at: p.created_at || link.created_at,
-        });
-      }
+  for (const link of (links as any[]) || []) {
+    const p = link.profiles as any;
+    if (p && p.role === 'CLIENT_USER') {
+      clientCandidates.push({
+        id: p.id,
+        full_name: p.full_name,
+        role: p.role,
+        must_change_password: p.must_change_password,
+        password_changed_at: p.password_changed_at,
+        created_at: p.created_at || link.created_at,
+      });
     }
   }
 
@@ -71,64 +81,49 @@ async function resolveDeterministicCorporateProfile(
     return { status: 'none', profile: null };
   }
 
-  if (!expectedSyntheticEmail) {
+  // `D-035`: Prohibido elegir arbitrariamente si hay >1 cuenta CLIENT_USER sin resolución unívoca
+  if (clientCandidates.length > 1) {
     return {
       status: 'conflict',
       count: clientCandidates.length,
-      error: `La empresa no cuenta con un NIT válido registrado para verificar la identidad corporativa. Registre o corrija el NIT antes de gestionar credenciales.`,
+      error: `Se detectaron ${clientCandidates.length} cuentas corporativas vinculadas a esta empresa. Concilie manualmente los registros antes de gestionar credenciales.`,
     };
   }
 
-  // Verificar unívocamente contra el correo sintético canónico '{cleanNit}@corp.motojat.com'
-  const matchingProfiles: CorporateProfileCandidate[] = [];
-  const nonMatchingCandidates: { candidate: CorporateProfileCandidate; email: string | null }[] = [];
-
-  for (const cand of clientCandidates) {
-    try {
-      const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.getUserById(cand.id);
-      if (authErr || !authData?.user) {
-        console.warn(`[CredentialsAPI] No se pudo obtener usuario de Auth para perfil ${cand.id}:`, authErr);
-        nonMatchingCandidates.push({ candidate: cand, email: null });
-        continue;
-      }
-      const email = authData.user.email?.toLowerCase() || null;
-      if (email === expectedSyntheticEmail) {
-        matchingProfiles.push(cand);
-      } else {
-        nonMatchingCandidates.push({ candidate: cand, email });
-      }
-    } catch (authErr) {
-      console.warn(`[CredentialsAPI] Excepción al consultar Auth para perfil ${cand.id}:`, authErr);
-      nonMatchingCandidates.push({ candidate: cand, email: null });
-    }
-  }
-
-  if (matchingProfiles.length === 1) {
-    return { status: 'found', profile: matchingProfiles[0] };
-  }
-
-  if (matchingProfiles.length > 1) {
-    return {
-      status: 'conflict',
-      count: matchingProfiles.length,
-      error: `Se detectaron múltiples cuentas (${matchingProfiles.length}) vinculadas con el mismo identificador corporativo oficial para el NIT ${cleanNit} (${expectedSyntheticEmail}). Concilie manualmente los duplicados en la administración de usuarios.`,
-    };
-  }
-
-  // matchingProfiles.length === 0
-  if (clientCandidates.length === 1) {
-    const singleEmail = nonMatchingCandidates[0]?.email || 'sin correo registrado';
+  const cand = clientCandidates[0];
+  const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.getUserById(cand.id);
+  if (authErr || !authData?.user?.email) {
     return {
       status: 'conflict',
       count: 1,
-      error: `La única cuenta vinculada (${singleEmail}) no coincide con el identificador corporativo oficial para el NIT ${cleanNit} (${expectedSyntheticEmail}). Concilie manualmente la cuenta en la administración de usuarios antes de gestionar credenciales.`,
+      error: 'No se pudo verificar la identidad Auth de la única cuenta corporativa vinculada.',
+    };
+  }
+
+  const authEmail = authData.user.email.toLowerCase();
+  if (expectedRealEmail && authEmail === expectedRealEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'REAL_EMAIL' },
+    };
+  }
+  if (authEmail === expectedInternalEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'INTERNAL_FALLBACK' },
+    };
+  }
+  if (expectedLegacyEmail && authEmail === expectedLegacyEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'LEGACY_SYNTHETIC' },
     };
   }
 
   return {
     status: 'conflict',
-    count: clientCandidates.length,
-    error: `Se detectaron ${clientCandidates.length} cuentas vinculadas, pero ninguna coincide con el identificador corporativo oficial para el NIT ${cleanNit} (${expectedSyntheticEmail}). Concilie manualmente los usuarios de la empresa.`,
+    count: 1,
+    error: `La cuenta vinculada no coincide con ninguno de los identificadores corporativos válidos de la empresa. Concilie manualmente en administración de usuarios.`,
   };
 }
 
@@ -173,13 +168,25 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     const rawNit = company.nit ? company.nit.trim() : null;
+    const normalizedNit = normalizeCompanyNit(rawNit);
     const cleanNit = rawNit ? rawNit.replace(/\D/g, '') : null;
-    const hasValidNit = Boolean(cleanNit && cleanNit.length >= 5);
+    const hasValidNit = Boolean(normalizedNit);
+
+    const rawContactEmail = company.email ? company.email.trim() : null;
+    const realContactEmail =
+      rawContactEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawContactEmail) && !isInternalOrSyntheticEmail(rawContactEmail)
+        ? rawContactEmail.toLowerCase()
+        : null;
 
     const supabaseAdmin = activeCheck.supabaseAdmin;
 
     // 5. Resolución determinista de la cuenta corporativa vinculada
-    const resolution = await resolveDeterministicCorporateProfile(supabaseAdmin, companyId, cleanNit);
+    const resolution = await resolveDeterministicCorporateProfile(
+      supabaseAdmin,
+      companyId,
+      normalizedNit,
+      realContactEmail
+    );
 
     if (resolution.status === 'conflict') {
       return NextResponse.json(
@@ -194,6 +201,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const corporateProfile = resolution.status === 'found' ? resolution.profile : null;
 
+    // `D-034`: jamás exponer emails internos/sintéticos (@internal.motojat.com / @corp.motojat.com) al navegador
     return NextResponse.json({
       success: true,
       company: {
@@ -201,7 +209,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         business_name: company.business_name,
         trade_name: company.trade_name,
         status: company.status,
-        contact_email: company.email || null,
+        contact_email: realContactEmail,
         phone: company.phone || null,
         has_nit: hasValidNit,
         raw_nit: rawNit,
@@ -212,8 +220,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
             exists: true,
             profile_id: corporateProfile.id,
             full_name: corporateProfile.full_name,
-            auth_username: cleanNit,
-            synthetic_email: cleanNit ? `${cleanNit}@corp.motojat.com` : null,
+            auth_username: cleanNit || realContactEmail || null,
+            identity_mode: corporateProfile.identity_mode,
+            has_real_email: corporateProfile.identity_mode === 'REAL_EMAIL',
+            is_legacy_synthetic: corporateProfile.identity_mode === 'LEGACY_SYNTHETIC',
             must_change_password: Boolean(corporateProfile.must_change_password),
             password_changed_at: corporateProfile.password_changed_at || null,
             created_at: corporateProfile.created_at,
@@ -290,24 +300,27 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     const rawNit = (company.nit || '').trim();
-    const cleanNit = rawNit.replace(/\D/g, '');
+    const normalizedNit = normalizeCompanyNit(rawNit);
+    const cleanNit = rawNit.replace(/\D/g, '') || null;
 
-    if (!cleanNit || cleanNit.length < 5) {
-      return NextResponse.json(
-        {
-          error:
-            'La empresa no cuenta con un NIT válido registrado (mínimo 5 dígitos numéricos). Registre o corrija el NIT en la ficha de la empresa antes de generar credenciales.',
-        },
-        { status: 400 }
-      );
-    }
+    const rawContactEmail = company.email ? company.email.trim() : null;
+    const realContactEmail =
+      rawContactEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawContactEmail) && !isInternalOrSyntheticEmail(rawContactEmail)
+        ? rawContactEmail.toLowerCase()
+        : null;
 
-    const syntheticEmail = `${cleanNit}@corp.motojat.com`;
+    // `D-033` híbrida: correo real prioritario; fallback `corp-{companyId}@internal.motojat.com` solo sin correo real
+    const targetAuthEmail = realContactEmail || buildInternalFallbackEmail(company.id);
 
     const supabaseAdmin = activeCheck.supabaseAdmin;
 
-    // 6. Consultar cuentas corporativas existentes en company_users deterministamente
-    const resolution = await resolveDeterministicCorporateProfile(supabaseAdmin, companyId, cleanNit);
+    // 6. Consultar cuentas corporativas existentes en company_users deterministamente (`D-035`)
+    const resolution = await resolveDeterministicCorporateProfile(
+      supabaseAdmin,
+      companyId,
+      normalizedNit,
+      realContactEmail
+    );
 
     if (resolution.status === 'conflict') {
       return NextResponse.json(
@@ -337,9 +350,45 @@ export async function POST(request: NextRequest, context: RouteContext) {
         );
       }
 
-      // 7.1 Crear usuario en Supabase GoTrue Auth
+      // Verificar colisiones previas en profile_login_aliases antes de crear Auth (`D-035`)
+      if (realContactEmail) {
+        const { data: emailCollisions } = await supabaseAdmin
+          .from('profile_login_aliases')
+          .select('profile_id')
+          .eq('alias_type', 'EMAIL')
+          .eq('alias_normalized', realContactEmail)
+          .eq('is_active', true);
+        if ((emailCollisions || []).length > 0) {
+          return NextResponse.json(
+            {
+              error: 'El correo electrónico de la empresa ya se encuentra asociado a otra cuenta activa. Concilie manualmente.',
+              code: 'ALIAS_COLLISION_CONFLICT',
+            },
+            { status: 409 }
+          );
+        }
+      }
+      if (normalizedNit) {
+        const { data: nitCollisions } = await supabaseAdmin
+          .from('profile_login_aliases')
+          .select('profile_id')
+          .eq('alias_type', 'NIT')
+          .eq('alias_normalized', normalizedNit)
+          .eq('is_active', true);
+        if ((nitCollisions || []).length > 0) {
+          return NextResponse.json(
+            {
+              error: 'El NIT de la empresa ya se encuentra asociado a otra cuenta activa. Concilie manualmente.',
+              code: 'ALIAS_COLLISION_CONFLICT',
+            },
+            { status: 409 }
+          );
+        }
+      }
+
+      // 7.1 Crear usuario en Supabase GoTrue Auth (`D-033`)
       const { data: newAuthData, error: createAuthErr } = await supabaseAdmin.auth.admin.createUser({
-        email: syntheticEmail,
+        email: targetAuthEmail,
         password: tempPassword,
         email_confirm: true,
         user_metadata: {
@@ -355,7 +404,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
         if (createAuthErr?.message?.includes('already registered') || (createAuthErr as any)?.status === 422) {
           return NextResponse.json(
             {
-              error: `Ya existe una cuenta de autenticación registrada con el identificador sintético para el NIT ${cleanNit}. Contacte a Soporte técnico para conciliar este registro.`,
+              error: `Ya existe una cuenta de autenticación registrada para esta identidad corporativa. Contacte a Soporte técnico para conciliar este registro.`,
+              code: 'AUTH_IDENTITY_COLLISION_CONFLICT',
             },
             { status: 409 }
           );
@@ -380,7 +430,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
       if (upsertErr) {
         console.error('[CredentialsAPI:create] Error en profiles upsert:', upsertErr);
-        // Rollback defensivo de Auth
         await supabaseAdmin.auth.admin.deleteUser(targetUserId);
         return NextResponse.json(
           { error: `Fallo al inicializar el perfil corporativo: ${upsertErr.message}. Operación revertida.` },
@@ -396,12 +445,30 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
       if (linkErr) {
         console.error('[CredentialsAPI:create] Error al vincular en company_users:', linkErr);
-        // Rollback defensivo
         await supabaseAdmin.from('profiles').delete().eq('id', targetUserId);
         await supabaseAdmin.auth.admin.deleteUser(targetUserId);
         return NextResponse.json(
           { error: `Fallo al vincular el usuario a la empresa: ${linkErr.message}. Operación revertida.` },
           { status: 500 }
+        );
+      }
+
+      // 7.4 Sincronizar alias en profile_login_aliases
+      const aliasSync = await syncCompanyLoginAliases(supabaseAdmin, {
+        profileId: targetUserId,
+        companyId: company.id,
+        normalizedNit,
+        realEmail: realContactEmail,
+        legacySyntheticEmail: null,
+      });
+
+      if (!aliasSync.ok) {
+        await supabaseAdmin.from('company_users').delete().eq('company_id', company.id).eq('profile_id', targetUserId);
+        await supabaseAdmin.from('profiles').delete().eq('id', targetUserId);
+        await supabaseAdmin.auth.admin.deleteUser(targetUserId);
+        return NextResponse.json(
+          { error: aliasSync.error, code: aliasSync.code },
+          { status: aliasSync.status }
         );
       }
     } else {
@@ -418,10 +485,42 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
       targetUserId = existingCorporateProfile.id;
 
-      // 7.4 Actualizar contraseña en Supabase GoTrue Auth
-      const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
-        password: tempPassword,
+      // Verificar/sincronizar alias antes de mutar (`D-035`, `D-038`)
+      const legacyEmail =
+        existingCorporateProfile.identity_mode === 'LEGACY_SYNTHETIC'
+          ? existingCorporateProfile.auth_email || null
+          : null;
+
+      const aliasSync = await syncCompanyLoginAliases(supabaseAdmin, {
+        profileId: targetUserId,
+        companyId: company.id,
+        normalizedNit,
+        realEmail: existingCorporateProfile.identity_mode === 'LEGACY_SYNTHETIC' ? null : realContactEmail,
+        legacySyntheticEmail: legacyEmail,
       });
+
+      if (!aliasSync.ok) {
+        return NextResponse.json(
+          { error: aliasSync.error, code: aliasSync.code },
+          { status: aliasSync.status }
+        );
+      }
+
+      // Si la cuenta era fallback interno y ahora la empresa tiene correo real (`D-033`),
+      // actualizar auth.users.email conservando el mismo auth.users.id
+      const authUpdatePayload: { password: string; email?: string; email_confirm?: boolean } = {
+        password: tempPassword,
+      };
+      if (existingCorporateProfile.identity_mode === 'INTERNAL_FALLBACK' && realContactEmail) {
+        authUpdatePayload.email = realContactEmail;
+        authUpdatePayload.email_confirm = true;
+      }
+
+      // 7.5 Actualizar contraseña (y correo real si aplica) en Supabase GoTrue Auth
+      const { error: updateAuthErr } = await supabaseAdmin.auth.admin.updateUserById(
+        targetUserId,
+        authUpdatePayload
+      );
 
       if (updateAuthErr) {
         console.error('[CredentialsAPI:reset] Error en auth.admin.updateUserById:', updateAuthErr);
@@ -431,7 +530,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         );
       }
 
-      // 7.5 Invalidación transaccional de sesiones previas (token_valid_after = clock_timestamp()) + must_change_password + auditoría atómica
+      // 7.6 Invalidación transaccional de sesiones previas (token_valid_after = clock_timestamp()) + must_change_password + auditoría atómica
       const { error: updateProfErr } = await supabaseAdmin.rpc('apply_user_lifecycle_mutation', {
         p_actor_id: activeCheck.ctx.userId,
         p_target_id: targetUserId,
@@ -482,7 +581,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
               <div style="background-color: #1E293B; border: 1px solid #334155; padding: 20px; border-radius: 12px; margin-bottom: 24px;">
                 <p style="margin: 6px 0; font-size: 13px; color: #94A3B8;">
-                  Usuario (NIT): <strong style="color: #FFFFFF; font-family: monospace; font-size: 16px; margin-left: 8px;">${cleanNit}</strong>
+                  Usuario (${cleanNit ? 'NIT' : 'Correo'}): <strong style="color: #FFFFFF; font-family: monospace; font-size: 16px; margin-left: 8px;">${cleanNit || realContactEmail || 'Acceso Corporativo'}</strong>
                 </p>
                 <p style="margin: 6px 0; font-size: 13px; color: #94A3B8;">
                   Contraseña Temporal: <strong style="color: #FDDE12; font-family: monospace; font-size: 16px; margin-left: 8px;">${tempPassword}</strong>
@@ -517,7 +616,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
             body: JSON.stringify({
               from: `MotoJAT Soporte Corporativo <${fromEmail}>`,
               to: [targetEmail!],
-              subject: `Credenciales de Acceso Corporativo — NIT ${cleanNit} — MotoJAT`,
+              subject: `Credenciales de Acceso Corporativo — ${cleanNit ? `NIT ${cleanNit}` : company.business_name} — MotoJAT`,
               html: htmlContent,
             }),
           });
@@ -550,7 +649,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       action,
       company_id: company.id,
       user_id: targetUserId,
-      username_nit: cleanNit,
+      username_nit: cleanNit || realContactEmail || null,
       temp_password: tempPassword,
       must_change_password: true,
       email_delivery: {

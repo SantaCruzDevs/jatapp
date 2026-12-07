@@ -82,6 +82,17 @@ export function assertSafeSupabaseUrl(rawUrl: string | undefined, context = 'Sup
   }
 
   if (parsed.protocol !== 'https:') {
+    const host = parsed.hostname.toLowerCase();
+    const isStrictlyLocalHost = host === '127.0.0.1' || host === 'localhost';
+    const allowLocalHttp =
+      typeof window === 'undefined' &&
+      !isAuthorizedProductionDeployment() &&
+      process.env.JATAPP_ALLOW_LOCAL_HTTP_SUPABASE === 'true';
+
+    if (parsed.protocol === 'http:' && isStrictlyLocalHost && allowLocalHttp) {
+      return url;
+    }
+
     throw new Error(`[ENV-GUARD] BLOQUEADO (${context}): Se requiere protocolo HTTPS.`);
   }
 

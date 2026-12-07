@@ -40,11 +40,10 @@ export async function loginWithCredentials(
   identifier: string,
   pass: string
 ): Promise<LoginResult> {
-  const supabase = createBrowserClient();
-
   // 1. Limpieza preventiva de sesión local previa si existiera,
   // garantizando que no queden residuos de tokens de otra cuenta.
   try {
+    const supabase = createBrowserClient();
     const { data: prevSessionData } = await supabase.auth.getSession();
     if (prevSessionData?.session) {
       await supabase.auth.signOut({ scope: 'local' });
@@ -53,73 +52,46 @@ export async function loginWithCredentials(
     // Limpieza preventiva no bloqueante
   }
 
-  // 2. Soporte de acceso corporativo por NIT:
-  // Si el identificador ingresado no contiene '@' y corresponde a un NIT numérico,
-  // se normaliza automáticamente al correo sintético canónico '{cleanNit}@corp.motojat.com'.
-  let resolvedEmail = (identifier || '').trim();
-  if (!resolvedEmail.includes('@')) {
-    const cleanNit = resolvedEmail.replace(/\D/g, '');
-    if (cleanNit.length >= 5) {
-      resolvedEmail = `${cleanNit}@corp.motojat.com`;
+  // 2. Autenticación 100% server-side (`D-034`):
+  // El navegador nunca normaliza NIT a correos sintéticos ni recibe emails internos.
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: (identifier || '').trim(),
+        password: pass,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        user: null,
+        role: null,
+        profile: null,
+        error: data?.error || 'Correo/NIT o contraseña incorrectos. Por favor verifique sus datos.',
+      };
     }
-  }
 
-  // 3. Autenticación con Supabase Auth
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: resolvedEmail,
-    password: pass,
-  });
-
-  if (error || !data.user) {
-    // Retorno controlado sin lanzar excepciones ni contaminar la consola/dev overlay.
+    return {
+      success: true,
+      user: data.profile ? { id: data.profile.id } : null,
+      role: data.role || data.profile?.role || null,
+      profile: (data.profile as Profile) || null,
+      error: null,
+    };
+  } catch {
     return {
       success: false,
       user: null,
       role: null,
       profile: null,
-      error: formatAuthError(error),
+      error: 'Problema de conexión con el servidor de autenticación. Verifique su conexión a internet.',
     };
   }
-
-  // 4. Consulta de perfil y rol autoritativo
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', data.user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    // Si falla la verificación del perfil, limpiar sesión local para evitar sesión zombi
-    await supabase.auth.signOut({ scope: 'local' });
-    return {
-      success: false,
-      user: null,
-      role: null,
-      profile: null,
-      error: `Error al verificar los permisos del perfil: ${profileError.message}`,
-    };
-  }
-
-  if (profile?.is_active === false) {
-    await supabase.auth.signOut({ scope: 'local' });
-    return {
-      success: false,
-      user: null,
-      role: null,
-      profile: null,
-      error: 'Su cuenta ha sido desactivada. Comuníquese con administración.',
-    };
-  }
-
-  const role = profile?.role || data.user.user_metadata?.role || 'CLIENT_USER';
-
-  return {
-    success: true,
-    user: data.user,
-    role,
-    profile: (profile as Profile) || null,
-    error: null,
-  };
 }
 
 export async function getCurrentUserProfileClient(): Promise<Profile | null> {

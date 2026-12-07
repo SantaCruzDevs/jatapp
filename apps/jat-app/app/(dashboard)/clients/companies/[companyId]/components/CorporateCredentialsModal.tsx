@@ -40,7 +40,9 @@ interface AccountData {
   profile_id?: string;
   full_name?: string;
   auth_username?: string;
-  synthetic_email?: string;
+  identity_mode?: 'REAL_EMAIL' | 'INTERNAL_FALLBACK' | 'LEGACY_SYNTHETIC';
+  has_real_email?: boolean;
+  is_legacy_synthetic?: boolean;
   must_change_password?: boolean;
   password_changed_at?: string | null;
   created_at?: string;
@@ -475,20 +477,18 @@ export default function CorporateCredentialsModal({
         ) : (
           /* MAIN CREDENTIALS STATUS VIEW */
           <div className="space-y-4">
-            {/* NIT Validation Alert */}
+            {/* NIT Info Banner (D-033 híbrida: permite operar sin NIT usando correo real o fallback interno) */}
             {!companyData?.has_nit ? (
-              <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-300 text-xs space-y-2">
-                <div className="flex items-center gap-2 font-bold text-amber-400 text-sm">
+              <div className="p-4 bg-sky-500/10 border border-sky-500/30 rounded-xl text-sky-200 text-xs space-y-1.5">
+                <div className="flex items-center gap-2 font-bold text-sky-300 text-sm">
                   <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                  <span>Empresa sin NIT registrado o válido</span>
+                  <span>Empresa sin NIT registrado (Identidad Híbrida D-033)</span>
                 </div>
-                <p className="leading-relaxed">
-                  El acceso corporativo se identifica unívocamente mediante el NIT de la empresa (mínimo 5 dígitos numéricos).
-                  Para emitir o restablecer credenciales, primero registre o corrija el NIT en la ficha de la empresa (&quot;Editar Empresa&quot;).
+                <p className="leading-relaxed text-slate-300">
+                  {companyData?.contact_email
+                    ? `Las credenciales se emitirán utilizando el correo corporativo registrado (${companyData.contact_email}). Si posteriormente registra un NIT, podrá iniciar sesión con ambos.`
+                    : 'La empresa no posee NIT ni correo registrado; el servidor asignará una identidad interna segura y la contraseña deberá entregarse manualmente.'}
                 </p>
-                <div className="pt-1 text-[11px] font-mono text-amber-200">
-                  NIT actual registrado: {companyData?.raw_nit || 'Ninguno'}
-                </div>
               </div>
             ) : null}
 
@@ -503,9 +503,9 @@ export default function CorporateCredentialsModal({
               </div>
 
               <div className="flex justify-between items-center py-1 border-b border-[#334155]/60">
-                <span className="text-slate-400">Usuario Corporativo (NIT):</span>
+                <span className="text-slate-400">Identificador de Acceso:</span>
                 <span className="font-mono font-bold text-[#FDDE12]">
-                  {companyData?.clean_nit || 'Sin NIT válido'}
+                  {companyData?.clean_nit || companyData?.contact_email || 'Acceso Interno (Sin NIT/Correo)'}
                 </span>
               </div>
 
@@ -648,7 +648,7 @@ export default function CorporateCredentialsModal({
                   Cerrar
                 </button>
 
-                {canManage && companyData?.has_nit && (
+                {canManage && (
                   <div>
                     {!accountData?.exists ? (
                       <button
