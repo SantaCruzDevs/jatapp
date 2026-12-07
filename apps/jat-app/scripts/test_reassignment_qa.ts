@@ -1,45 +1,14 @@
 import { createClient } from '@supabase/supabase-js';
-import * as fs from 'fs';
-import * as path from 'path';
 import ws from 'ws';
-import { assertSafeSupabaseUrl } from '../lib/supabase/env-guard';
+import { createQaAdminClient, loadStagingQaEnv } from './qa-env-guard';
 
-// Original: // Parse .env.local manually
-// Original: const envPath = path.resolve(__dirname, '../.env.local'); (apuntaba a Producción; prohibido usar .env.local como fallback en scripts de prueba)
-const envPath = path.resolve(__dirname, '../.env.development.local');
-if (!fs.existsSync(envPath)) {
-  console.error('[ENV-GUARD] ERROR: No existe .env.development.local');
-  process.exit(1);
-}
-const envContent = fs.readFileSync(envPath, 'utf8');
-envContent.split('\n').forEach((line) => {
-  const trimmed = line.trim();
-  if (trimmed && !trimmed.startsWith('#')) {
-    const idx = trimmed.indexOf('=');
-    if (idx > 0) {
-      const key = trimmed.slice(0, idx).trim();
-      const val = trimmed.slice(idx + 1).trim();
-      process.env[key] = val;
-    }
-  }
-});
-
-// Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseUrl = assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'scripts/test_reassignment_qa');
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-
-if (!supabaseUrl || !supabaseServiceRoleKey) {
-  // Original: console.error('ERROR: Missing SUPABASE credentials in .env.local');
-  console.error('ERROR: Missing SUPABASE credentials in .env.development.local');
-  process.exit(1);
-}
+// Original: carga manual de .env.development.local + createClient(supabaseUrl, supabaseServiceRoleKey) sin helper centralizado de solo-Staging.
+const qaEnv = loadStagingQaEnv('scripts/test_reassignment_qa');
+const supabaseUrl = qaEnv.supabaseUrl;
+const supabaseAnonKey = qaEnv.supabaseAnonKey;
 
 // Service role client to bypass RLS for test setup/teardown
-const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-  auth: { persistSession: false },
-  realtime: { transport: ws as any },
-});
+const adminClient = createQaAdminClient('scripts/test_reassignment_qa', qaEnv);
 
 interface TestResult {
   testId: string;

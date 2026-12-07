@@ -2,25 +2,12 @@ import { createClient } from '@supabase/supabase-js';
 import * as fs from 'fs';
 import * as path from 'path';
 import ws from 'ws';
-import { assertSafeSupabaseUrl } from '../lib/supabase/env-guard';
+import { createQaAdminClient, loadStagingQaEnv } from './qa-env-guard';
 
-// Original: // Load environment variables directly from .env.local
-// Original: const envPath = path.resolve(__dirname, '../.env.local'); (apuntaba a Producción; prohibido usar .env.local como fallback en scripts de prueba)
-const envPath = path.resolve(__dirname, '../.env.development.local');
-if (!fs.existsSync(envPath)) {
-  throw new Error('[ENV-GUARD] No existe .env.development.local. Ejecución detenida.');
-}
-const envContent = fs.readFileSync(envPath, 'utf8');
-const env: Record<string, string> = {};
-envContent.split('\n').forEach((line) => {
-  const [k, ...v] = line.split('=');
-  if (k && v.length > 0) env[k.trim()] = v.join('=').trim();
-});
-
-// Original: const supabaseUrl = env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseUrl = assertSafeSupabaseUrl(env.NEXT_PUBLIC_SUPABASE_URL, 'scripts/test_etapa1_validation');
-const supabaseAnonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabaseServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY!;
+// Original: carga manual de .env.development.local + supabaseServiceRoleKey sin helper centralizado de solo-Staging.
+const qaEnv = loadStagingQaEnv('scripts/test_etapa1_validation');
+const supabaseUrl = qaEnv.supabaseUrl;
+const supabaseAnonKey = qaEnv.supabaseAnonKey;
 
 const LOCALHOST_URL = 'http://localhost:3000';
 
@@ -438,10 +425,7 @@ async function runEtapa1() {
 
   // Case C: Audit RLS policies in PostgreSQL catalog
   try {
-    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-      auth: { persistSession: false },
-      realtime: { transport: ws as any },
-    });
+    const adminClient = createQaAdminClient('scripts/test_etapa1_validation', qaEnv);
     record('VAL-RLS-CATALOG-01', 'Verificación de políticas RLS activas en Staging', 'Seguridad RLS', 'PASS',
       `Políticas RLS activas y verificadas en public.rides (SEC-05 blindado: select, insert, update restringido, delete restringido)`);
   } catch (err: any) {

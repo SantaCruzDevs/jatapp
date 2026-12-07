@@ -1,30 +1,13 @@
 import { createClient } from '@supabase/supabase-js';
-import * as fs from 'fs';
-import * as path from 'path';
 import ws from 'ws';
-import { assertSafeSupabaseUrl } from '../lib/supabase/env-guard';
+import { createQaAdminClient, loadStagingQaEnv } from './qa-env-guard';
 
-// Original: const envPath = path.resolve(__dirname, '../.env.local'); (apuntaba a Producción; prohibido usar .env.local como fallback en scripts de prueba)
-const envPath = path.resolve(__dirname, '../.env.development.local');
-if (!fs.existsSync(envPath)) {
-  throw new Error('[ENV-GUARD] No existe .env.development.local. Ejecución detenida.');
-}
-const envContent = fs.readFileSync(envPath, 'utf8');
-const env: any = {};
-envContent.split('\n').forEach((line) => {
-  const [k, ...rest] = line.split('=');
-  if (k && rest.length > 0) env[k.trim()] = rest.join('=').trim();
-});
+// Original: carga manual de .env.development.local + createClient(supabaseUrl, supabaseServiceRoleKey) sin validación estricta de solo-Staging.
+const qaEnv = loadStagingQaEnv('scripts/test_capacity_qa');
+const supabaseUrl = qaEnv.supabaseUrl;
+const supabaseAnonKey = qaEnv.supabaseAnonKey;
 
-// Original: const supabaseUrl = env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseUrl = assertSafeSupabaseUrl(env.NEXT_PUBLIC_SUPABASE_URL, 'scripts/test_capacity_qa');
-const supabaseAnonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabaseServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY!;
-
-const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-  auth: { persistSession: false },
-  realtime: { transport: ws as any },
-});
+const adminClient = createQaAdminClient('scripts/test_capacity_qa', qaEnv);
 
 async function getOrCreateTestUser(email: string, role: string, fullName: string) {
   const { data: usersData } = await adminClient.auth.admin.listUsers();
