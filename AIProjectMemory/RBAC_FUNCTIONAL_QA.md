@@ -125,4 +125,31 @@ Cuando finalice la revisión manual, para desactivar los 7 fixtures sin borrar h
 6. **¿Qué decisiones quedaron establecidas y cuáles siguen pendientes?** `20261203000001` aplicada y verificada en Staging; siguen pendientes `DEF-QA-01` (baja prioridad), la decisión sobre desactivar/conservar los 7 fixtures y la aprobación de `D-042`–`D-045`.
 7. **¿Qué queda por hacer?** Continuar con la revisión humana de `D-042`–`D-045` o desactivar los fixtures QA cuando se autorice.
 
+---
+
+## 8. Cierre QA RBAC / FASE 3A (2026-12-04 — Vercel Preview `d5ae4aa`)
+
+- **Commit desplegado en Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`):** `d5ae4aa8ac818a1f8eddeb2f9b313122335974d5` (`d5ae4aa`), build/deployment `success` (`2026-12-04T19:53:17Z`).
+- **Validación funcional manual en UI Preview (`ADMIN`):**
+  - El selector de «Nuevo usuario» muestra exclusivamente `SUPERVISOR`, `OPERATOR`, `DRIVER` y `CLIENT_USER` (`ADMIN` y `SUPERADMIN` no aparecen).
+  - Creado manualmente `Antonio Rios` (`SUPERVISOR`, `f89849b7-5c98-4602-bb37-93c053babbb6`), inicio de sesión exitoso.
+  - `Maite Campos` (`a9ae6627-94a4-4428-9f94-e82cb63f0c87`) corregida de `ADMIN` a `SUPERVISOR`.
+
+| ID | Tipo | Alcance / Registro | Evidencia | Resultado |
+|---|---|---|---|---|
+| **QA-01** | **Automatizada (aislada)** | Handler real `POST /api/admin/users` + `lib/rbac/user-management.ts` en `apps/jat-app/scripts/test_qa01_admin_create_route.mjs` | `ADMIN -> ADMIN` (`403`), `ADMIN -> SUPERADMIN` (`403`), `createUserCalls = 0`, `fromCalls = 0`, `globalThis.fetch` bloqueado, sin red/BD. *Nota: prueba aislada local, no petición HTTP remota contra Vercel.* | **`PASS`** |
+| **QA-02** | **Manual + Auditoría BD** | Creación `SUPERVISOR` `Antonio Rios` (`f89849b7-5c98-4602-bb37-93c053babbb6`) | `user_lifecycle_audit_log`: `action = CREATED`, `audit_seq = 5`, `id = 08ffc39c-bab7-4694-b590-6f946480c221`, actor `a2e6c88f-0c24-4d3d-8427-d01c357e6144`, `2026-12-04T20:01:35.783094+00:00`. | **`PASS`** |
+| **QA-03** | **Manual + Auditoría BD** | Cambio de rol `Maite Campos` (`a9ae6627-94a4-4428-9f94-e82cb63f0c87`) | `user_lifecycle_audit_log`: `action = ROLE_CHANGED`, `audit_seq = 6`, `id = 1deb7ca8-e65d-49fd-9bf4-6f6ceb375474`, `ADMIN -> SUPERVISOR`, actor `744256ef-fea4-42a2-a2cd-59adb84acae3`, `2026-12-04T20:02:48.740565+00:00`; perfil actual `role = SUPERVISOR`, `is_active = true`. | **`PASS`** |
+
+### `BRAIN_CHECKPOINT` — Cierre QA RBAC / FASE 3A (7 Preguntas)
+
+1. **¿Qué queríamos probar?** Que Vercel Preview (`d5ae4aa`) ejecuta las reglas RBAC `D-040`/`D-041` bloqueando `ADMIN -> ADMIN/SUPERADMIN`, ocultando esos roles en UI y registrando auditoría `CREATED` y `ROLE_CHANGED`.
+2. **¿Qué creíamos inicialmente?** Que tras publicar `d5ae4aa` en `origin/staging`, la UI y el backend de Preview reflejarían el comportamiento ya validado localmente.
+3. **¿Qué hicimos?** Verificamos el deployment `d5ae4aa`, validamos el selector UI en Preview como `qa.admin`, implementamos y ejecutamos la prueba de integración aislada `QA-01`, y consolidamos las evidencias manuales `QA-02` y `QA-03`.
+4. **¿Qué evidencia obtuvimos?** `d5ae4aa` `success` en Vercel, UI sin opciones `ADMIN`/`SUPERADMIN`, `QA-01` `2/2 PASS` (`403`, `createUserCalls=0`, `fromCalls=0`), `QA-02` (`audit_seq=5`), y `QA-03` (`audit_seq=6`).
+5. **¿Qué descubrimos?** La protección RBAC de `D-040`/`D-041` opera de extremo a extremo en Staging y Vercel Preview; `QA-01` acredita el handler real de forma aislada (no HTTP remoto contra Vercel por Vercel SSO).
+6. **¿Qué decisiones tomamos?** Ninguna decisión nueva aprobada; `D-040` y `D-041` pasan a verificadas en Staging/Preview y `D-042`–`D-045` permanecen `PENDIENTE`.
+7. **¿Qué queda pendiente?** Aprobación e implementación de `D-042`–`D-045` (revocación de `refresh_token`), corrección opcional de `DEF-QA-01` (`GET /api/admin/permissions`), gestión de los 18 archivos locales aún sin commit (tooling QA/docs) y limpieza/desactivación posterior de fixtures QA cuando se autorice.
+
+
 
