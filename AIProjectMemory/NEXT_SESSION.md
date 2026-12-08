@@ -1,8 +1,8 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-07T01:33:00-04:00`
-- **Hash completo de `HEAD`:** `d5ae4aa8ac818a1f8eddeb2f9b313122335974d5`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `d5ae4aa`)
+- **Última actualización:** `2026-12-08T18:24:00-04:00`
+- **Hash completo de `HEAD`:** `88b74523a2421ddd8335f5dab0b5e2198a75bb6a`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `88b7452`)
 - **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`) + Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`)
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
@@ -187,3 +187,60 @@
   5. `docs(memory): sync AIProjectMemory through BLOCK 3.18` (Grupo D; Grupo F opcional).
 - **Vercel Preview Readiness:** `env-guard.ts` es 100% compatible con Preview (`VERCEL_ENV=preview` bloquea Producción `kttrzfwgccsukwkgogox` y permite `sfasatzcowqwrtgsbagh` HTTPS); push a `staging` despliega Preview sin afectar Producción.
 - **Recomendación:** **LISTO PARA AUTORIZACIÓN DE COMMIT/PUSH** *(hacia `staging` / Vercel Preview, sin ejecutar hasta autorización expresa).*
+
+---
+
+## BLOCK 3.19 — CONTROLLED COMMITS & PUSH TO STAGING (COMPLETADO)
+
+- **Commits aislados creados y pusheados a `origin/staging` (`d5ae4aa..88b7452`):**
+  1. `1a024345796ce9321b3e9d91533d7da3163ea9d9` — `feat(auth): implement hybrid corporate identity and distributed login protection` (`7` archivos: `app/api/auth/login/route.ts`, `lib/services/corporate-identity.ts`, `lib/security/login-rate-limiter.ts`, `lib/services/auth.ts`, `lib/supabase/env-guard.ts`, `app/api/admin/companies/[companyId]/credentials/route.ts`, `CorporateCredentialsModal.tsx`).
+  2. `5a23739093f8da564778861fa9bfed8a414bbb2d` — `feat(db): add distributed login rate limiting migration` (`2` archivos: `20261206000001_auth_login_rate_limits.sql` + rollback).
+  3. `6179199696c4010f76f591070f1f56617b72a23e` — `test(auth): add identity login and rate limiting coverage` (`2` archivos: `test_block3_identity_and_login.mjs`, `test_block3_10_rate_limiting.mjs`).
+  4. `87a0406e1b0236fecb386b2c065d2460e12493a9` — `docs(memory): document BLOCK 3 authentication implementation` (`12` archivos de `AIProjectMemory/`).
+  5. `88b74523a2421ddd8335f5dab0b5e2198a75bb6a` — `chore(qa): isolate staging QA tooling` (`11` archivos `CP2D`).
+- **Validaciones pre-push (`VAL_EXITS: t1=0 t2=0 t3=0 tsc=0 lint=0 build=0`):** todas `PASS` (`0` errores).
+- **Post-push:** `origin/staging` = `88b74523a2421ddd8335f5dab0b5e2198a75bb6a`; `origin/main` intacto (`098b442edfa260dc060b7362eab6ad4f80b40d29`); Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos; working tree restante tras el push únicamente `apps/jat-app/AGENTS.md` y `apps/jat-app/CLAUDE.md` (más este registro en `NEXT_SESSION.md`).
+- **Vercel Preview:** URL `https://jatapp-git-staging-daniel-murichis-projects.vercel.app` protegida por Vercel SSO (`401 vercel_auth_callback`), sin `vercel` CLI local; verificación visual/dashboard y smoke tests en Preview pendientes tras acceso autenticado en Vercel.
+
+---
+
+## BLOCK 3.20.1 — CORPORATE IDENTITY CONFLICT INVESTIGATION (FARMACORP)
+
+- **Causa raíz confirmada (solo lectura en Staging `sfasatzcowqwrtgsbagh`):**
+  - `Farmacorp` (`company_id = 960337ac-6730-4833-8cac-5013596470d9`, `NIT = 123456789`, `email = admin@farmacorp.bo`) tiene **3 usuarios legítimos** en `public.company_users` con `profiles.role = 'CLIENT_USER'`:
+    1. `2ecf7ed5-6ef1-438a-80df-3e60810cc10a` (`Admin Farmacorp`, `admin@farmacorp.bo`, con alias `NIT` activo `ccdaa467...`).
+    2. `5cbe9853-7eb3-4ae2-8c6c-d93e41b22593` (`Solicitante Farmacorp 1`, `solifarma1@farmacorp.bo`, sin alias).
+    3. `6d359936-313f-4b60-8d52-0747abfb5ec0` (`Solicitante Farmacorp 2`, `solifarma2@farmacorp.bo`, sin alias).
+  - No son duplicados accidentales ni cuentas `LEGACY_SYNTHETIC`: corresponden a 1 administrador corporativo (`PRIMARY_ADMIN` lógico) + 2 solicitantes (`REQUESTER` lógicos).
+  - `resolveDeterministicCorporateProfile()` en `app/api/admin/companies/[companyId]/credentials/route.ts` cuenta todos los `CLIENT_USER` de `company_users` sin consultar `profile_login_aliases` ni existir aún `corporate_role` (`BLOCK 4A`), devolviendo `409 MULTIPLE_CORPORATE_ACCOUNTS_CONFLICT`.
+- **Pendiente de decisión/autorización del usuario (sin cambios aplicados):**
+  - NO desactivar ni borrar a `Solicitante Farmacorp 1` / `2`.
+  - Evaluar autorización para: (a) ajuste en `resolveDeterministicCorporateProfile()` para resolver unívocamente por alias `NIT` activo único en `profile_login_aliases` antes de emitir `409`, y/o (b) implementar `corporate_role` (`PRIMARY_ADMIN` vs `REQUESTER`) en `BLOCK 4A` (`D-018` / `D-047`).
+
+---
+
+## BLOCK 3.20.2 + BLOCK 4A — ARCHITECTURE AUDIT & IMPLEMENTATION PLAN
+
+- **BLOCK 3.20.2 (Propuesta técnica auditada, sin implementar):**
+  - En `resolveDeterministicCorporateProfile()` (`app/api/admin/companies/[companyId]/credentials/route.ts`), cuando `clientCandidates.length > 1` y la empresa posee `normalizedNit`, consultar `profile_login_aliases` (`alias_type = 'NIT'`, `alias_normalized = normalizedNit`, `is_active = TRUE`, `company_id = companyId`) intersectado con `clientCandidates` activos (`profiles.is_active !== false`). Si hay exactamente `1` coincidencia verificada, resolver exclusivamente ese perfil administrativo; si hay `0` o `>1` coincidencias, conservar `409` (`D-035`). Diseñada matriz de `10` casos unitarios locales sin datos remotos.
+- **BLOCK 4A (Auditoría real y plan por fases, sin implementar):**
+  - **Estado real en Staging (`sfasatzcowqwrtgsbagh`):** `company_users` solo tiene `(id, company_id, profile_id, created_at)` sin `corporate_role`, `root_company_id`, `customer_id` ni `is_active`; no existen `company_user_branches`, `company_invitations` ni `rides.root_company_id_snapshot`. `/company/users` es actualmente una vista informativa estática y `/api/company/rides` aún filtra por `company_id` sin aislamiento por solicitante (`D-039`).
+  - **Decisiones aprobadas aplicables:** `D-018`, `D-025`–`D-028`, `D-033`–`D-039`, `D-046`–`D-048`.
+  - **Propuestas nuevas pendientes de aprobación humana:** (1) schema `company_users` + `company_user_branches` + `company_invitations` + `rides.root_company_id_snapshot` trigger/backfill; (2) RPCs transaccionales de invitación/aceptación/revocación y protección del último `PRIMARY_ADMIN` (`D-028`); (3) eliminación del bypass `service_role` en `getCompanyRides()` y RLS `rides`/`corporate_tickets` antes de habilitar UI `/company/users`.
+  - **Próximos pasos:** (1) autorizar e implementar `BLOCK 3.20.2` para desbloquear Farmacorp; (2) revisar y aprobar el diseño por fases de `BLOCK 4A` (Fase 4A-1 Datos/RLS → Fase 4A-2 Aislamiento `rides`/`corporate_tickets` → Fase 4A-3 Invitaciones/Membresías/Sucursales API → Fase 4A-4 UI y navegación `D-046`).
+
+---
+
+## BLOCK 3.20.2 — IMPLEMENTACIÓN LOCAL CONTROLADA (COMPLETADA)
+
+- **Cambio implementado (`apps/jat-app/lib/services/corporate-identity.ts` y `apps/jat-app/app/api/admin/companies/[companyId]/credentials/route.ts`):**
+  - `resolveDeterministicCorporateProfile()` mantiene el comportamiento para `0` o `1` `CLIENT_USER`.
+  - Con múltiples `CLIENT_USER`, exige `normalizedNit` válido, consulta `profile_login_aliases` (`alias_type = 'NIT'`, `alias_normalized = normalizedNit`, `company_id = companyId`, `is_active = true`), intersecta con perfiles `CLIENT_USER` activos (`is_active !== false`) de esa empresa y exige exactamente `1` coincidencia (validando `auth.users` y `D-033`/`D-038`). `0` o `>1` coincidencias conservan HTTP `409` (`D-035`); error de consulta falla cerrado (`500`). No modifica ni promueve solicitantes.
+- **Evidencias locales (`B3202_EXITS: t0=0 t1=0 t2=0 t3=0 tsc=0 lint=0 build=0`):**
+  - `scripts/test_block3_20_2_credentials_resolution.mjs`: **PASS (`10/10` escenarios)** (incluyendo Farmacorp con 2 solicitantes, duplicados, sin alias, admin/alias desactivados, NIT/empresa distinta, sin NIT, `LEGACY_SYNTHETIC` y fallo cerrado en error BD).
+  - `test_block3_cp1_profile_login_aliases.mjs` (`PASS`), `test_block3_identity_and_login.mjs` (`13/13 PASS`), `test_block3_10_rate_limiting.mjs` (`PASS`), `tsc --noEmit` (`0`), `eslint` (`0` errores, `5` warnings preexistentes), `next build` (`0`, `31/31` páginas).
+- **Diseño actualizado propuesto para `BLOCK 4A` *(PROPUESTA PENDIENTE DE APROBACIÓN, NO IMPLEMENTADA)*:**
+  - Un `PRIMARY_ADMIN` por matriz, administración consolidada de solicitantes, asignación de cada `REQUESTER` a 1 o varias sucursales, credenciales independientes por `REQUESTER`, protección del último `PRIMARY_ADMIN` (`D-028`), desactivación lógica preservando historial, invitaciones transaccionales con `token_hash` (TTL 72h, `D-037`), **tabla relacional `company_invitation_branches` en evaluación en lugar de arrays de sucursales**, y aislamiento RLS obligatorio en `rides` y `corporate_tickets` (`D-039`) antes de abrir UI.
+- **Decisiones pendientes y próximos pasos:**
+  1. Autorizar commit y push de `BLOCK 3.20.2` (y actualización de `NEXT_SESSION.md`) a `origin/staging` para verificar Farmacorp en Vercel Preview.
+  2. Aprobar formalmente el modelo relacional (`company_invitation_branches` + DDL) para iniciar `BLOCK 4A`.

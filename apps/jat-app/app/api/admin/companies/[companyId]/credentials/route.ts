@@ -7,6 +7,7 @@ import {
   buildInternalFallbackEmail,
   isInternalOrSyntheticEmail,
   normalizeCompanyNit,
+  resolveDeterministicCorporateProfile,
   syncCompanyLoginAliases,
 } from '@/lib/services/corporate-identity';
 
@@ -14,117 +15,6 @@ interface RouteContext {
   params: Promise<{
     companyId: string;
   }>;
-}
-
-interface CorporateProfileCandidate {
-  id: string;
-  full_name: string;
-  role: string;
-  must_change_password?: boolean;
-  password_changed_at?: string | null;
-  created_at: string;
-  auth_email?: string | null;
-  identity_mode?: 'REAL_EMAIL' | 'INTERNAL_FALLBACK' | 'LEGACY_SYNTHETIC';
-}
-
-type CorporateResolutionResult =
-  | { status: 'none'; profile: null }
-  | { status: 'found'; profile: CorporateProfileCandidate }
-  | { status: 'conflict'; error: string; count: number };
-
-/**
- * Resolución determinista de la identidad corporativa vinculada a una empresa (`D-033`, `D-035`, `D-038`).
- * Nunca selecciona arbitrariamente por antigüedad ante >1 candidato CLIENT_USER.
- */
-async function resolveDeterministicCorporateProfile(
-  supabaseAdmin: any,
-  companyId: string,
-  normalizedNit: string | null,
-  realContactEmail: string | null
-): Promise<CorporateResolutionResult> {
-  const cleanDigits = normalizedNit ? normalizedNit.replace(/\D/g, '') : null;
-  const expectedLegacyEmail = cleanDigits ? `${cleanDigits}@corp.motojat.com`.toLowerCase() : null;
-  const expectedInternalEmail = buildInternalFallbackEmail(companyId).toLowerCase();
-  const expectedRealEmail =
-    realContactEmail && !isInternalOrSyntheticEmail(realContactEmail)
-      ? realContactEmail.trim().toLowerCase()
-      : null;
-
-  // Consultar vínculos en company_users
-  const { data: links, error: linksErr } = await (supabaseAdmin as any)
-    .from('company_users')
-    .select('profile_id, created_at, profiles(id, full_name, role, must_change_password, password_changed_at, created_at)')
-    .eq('company_id', companyId)
-    .order('created_at', { ascending: true });
-
-  if (linksErr) {
-    console.error('[CredentialsAPI] Error al consultar company_users:', linksErr);
-    throw new Error(`Error al consultar usuarios vinculados a la empresa: ${linksErr.message}`);
-  }
-
-  const clientCandidates: CorporateProfileCandidate[] = [];
-  for (const link of (links as any[]) || []) {
-    const p = link.profiles as any;
-    if (p && p.role === 'CLIENT_USER') {
-      clientCandidates.push({
-        id: p.id,
-        full_name: p.full_name,
-        role: p.role,
-        must_change_password: p.must_change_password,
-        password_changed_at: p.password_changed_at,
-        created_at: p.created_at || link.created_at,
-      });
-    }
-  }
-
-  if (clientCandidates.length === 0) {
-    return { status: 'none', profile: null };
-  }
-
-  // `D-035`: Prohibido elegir arbitrariamente si hay >1 cuenta CLIENT_USER sin resolución unívoca
-  if (clientCandidates.length > 1) {
-    return {
-      status: 'conflict',
-      count: clientCandidates.length,
-      error: `Se detectaron ${clientCandidates.length} cuentas corporativas vinculadas a esta empresa. Concilie manualmente los registros antes de gestionar credenciales.`,
-    };
-  }
-
-  const cand = clientCandidates[0];
-  const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.getUserById(cand.id);
-  if (authErr || !authData?.user?.email) {
-    return {
-      status: 'conflict',
-      count: 1,
-      error: 'No se pudo verificar la identidad Auth de la única cuenta corporativa vinculada.',
-    };
-  }
-
-  const authEmail = authData.user.email.toLowerCase();
-  if (expectedRealEmail && authEmail === expectedRealEmail) {
-    return {
-      status: 'found',
-      profile: { ...cand, auth_email: authEmail, identity_mode: 'REAL_EMAIL' },
-    };
-  }
-  if (authEmail === expectedInternalEmail) {
-    return {
-      status: 'found',
-      profile: { ...cand, auth_email: authEmail, identity_mode: 'INTERNAL_FALLBACK' },
-    };
-  }
-  if (expectedLegacyEmail && authEmail === expectedLegacyEmail) {
-    return {
-      status: 'found',
-      profile: { ...cand, auth_email: authEmail, identity_mode: 'LEGACY_SYNTHETIC' },
-    };
-  }
-
-  return {
-    status: 'conflict',
-    count: 1,
-    error: `La cuenta vinculada no coincide con ninguno de los identificadores corporativos válidos de la empresa. Concilie manualmente en administración de usuarios.`,
-  };
 }
 
 /**

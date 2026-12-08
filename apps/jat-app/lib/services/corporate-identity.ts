@@ -389,3 +389,183 @@ export async function syncCompanyLoginAliases(
 
   return { ok: true, synced };
 }
+
+export interface CorporateProfileCandidate {
+  id: string;
+  full_name: string;
+  role: string;
+  is_active?: boolean | null;
+  must_change_password?: boolean;
+  password_changed_at?: string | null;
+  created_at: string;
+  auth_email?: string | null;
+  identity_mode?: 'REAL_EMAIL' | 'INTERNAL_FALLBACK' | 'LEGACY_SYNTHETIC';
+}
+
+export type CorporateResolutionResult =
+  | { status: 'none'; profile: null }
+  | { status: 'found'; profile: CorporateProfileCandidate }
+  | { status: 'conflict'; error: string; count: number };
+
+async function verifyCorporateAuthCandidate(
+  supabaseAdmin: any,
+  cand: CorporateProfileCandidate,
+  expectedRealEmail: string | null,
+  expectedInternalEmail: string,
+  expectedLegacyEmail: string | null
+): Promise<CorporateResolutionResult> {
+  const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.getUserById(cand.id);
+  if (authErr || !authData?.user?.email) {
+    return {
+      status: 'conflict',
+      count: 1,
+      error: 'No se pudo verificar la identidad Auth de la cuenta corporativa vinculada.',
+    };
+  }
+
+  const authEmail = authData.user.email.toLowerCase();
+  if (expectedRealEmail && authEmail === expectedRealEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'REAL_EMAIL' },
+    };
+  }
+  if (authEmail === expectedInternalEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'INTERNAL_FALLBACK' },
+    };
+  }
+  if (expectedLegacyEmail && authEmail === expectedLegacyEmail) {
+    return {
+      status: 'found',
+      profile: { ...cand, auth_email: authEmail, identity_mode: 'LEGACY_SYNTHETIC' },
+    };
+  }
+
+  return {
+    status: 'conflict',
+    count: 1,
+    error:
+      'La cuenta vinculada no coincide con ninguno de los identificadores corporativos válidos de la empresa. Concilie manualmente en administración de usuarios.',
+  };
+}
+
+/**
+ * Resolución determinista de la identidad corporativa vinculada a una empresa (`D-033`, `D-035`, `D-038`).
+ * - Con 1 único CLIENT_USER: conserva validación directa de identidad Auth.
+ * - Con >1 CLIENT_USER: exige NIT normalizado válido y exactamente 1 perfil activo vinculado
+ *   al alias NIT activo de esa empresa en `profile_login_aliases`. Nunca elige por antigüedad.
+ */
+export async function resolveDeterministicCorporateProfile(
+  supabaseAdmin: any,
+  companyId: string,
+  normalizedNit: string | null,
+  realContactEmail: string | null
+): Promise<CorporateResolutionResult> {
+  const cleanDigits = normalizedNit ? normalizedNit.replace(/\D/g, '') : null;
+  const expectedLegacyEmail = cleanDigits ? `${cleanDigits}@corp.motojat.com`.toLowerCase() : null;
+  const expectedInternalEmail = buildInternalFallbackEmail(companyId).toLowerCase();
+  const expectedRealEmail =
+    realContactEmail && !isInternalOrSyntheticEmail(realContactEmail)
+      ? realContactEmail.trim().toLowerCase()
+      : null;
+
+  const { data: links, error: linksErr } = await supabaseAdmin
+    .from('company_users')
+    .select('profile_id, created_at, profiles(id, full_name, role, is_active, must_change_password, password_changed_at, created_at)')
+    .eq('company_id', companyId)
+    .order('created_at', { ascending: true });
+
+  if (linksErr) {
+    throw new Error(`Error al consultar usuarios vinculados a la empresa: ${linksErr.message}`);
+  }
+
+  const clientCandidates: CorporateProfileCandidate[] = [];
+  for (const link of (links as any[]) || []) {
+    const p = link.profiles as any;
+    if (p && p.role === 'CLIENT_USER') {
+      clientCandidates.push({
+        id: p.id,
+        full_name: p.full_name,
+        role: p.role,
+        is_active: p.is_active,
+        must_change_password: p.must_change_password,
+        password_changed_at: p.password_changed_at,
+        created_at: p.created_at || link.created_at,
+      });
+    }
+  }
+
+  if (clientCandidates.length === 0) {
+    return { status: 'none', profile: null };
+  }
+
+  if (clientCandidates.length === 1) {
+    return verifyCorporateAuthCandidate(
+      supabaseAdmin,
+      clientCandidates[0],
+      expectedRealEmail,
+      expectedInternalEmail,
+      expectedLegacyEmail
+    );
+  }
+
+  // Múltiples CLIENT_USER: exigir NIT normalizado válido y exactamente 1 alias NIT activo + perfil activo
+  if (!normalizedNit) {
+    return {
+      status: 'conflict',
+      count: clientCandidates.length,
+      error: `Se detectaron ${clientCandidates.length} cuentas corporativas vinculadas a esta empresa sin NIT válido para resolución determinística. Concilie manualmente los registros antes de gestionar credenciales.`,
+    };
+  }
+
+  const { data: nitAliases, error: aliasErr } = await supabaseAdmin
+    .from('profile_login_aliases')
+    .select('id, profile_id, company_id, alias_type, alias_normalized, is_active')
+    .eq('alias_type', 'NIT')
+    .eq('alias_normalized', normalizedNit)
+    .eq('company_id', companyId)
+    .eq('is_active', true);
+
+  if (aliasErr) {
+    throw new Error(`Error al consultar alias NIT corporativo: ${aliasErr.message}`);
+  }
+
+  const aliasRows = ((nitAliases || []) as any[]).filter(
+    (a) =>
+      a.alias_type === 'NIT' &&
+      a.alias_normalized === normalizedNit &&
+      a.company_id === companyId &&
+      a.is_active === true
+  );
+
+  if (aliasRows.length !== 1) {
+    return {
+      status: 'conflict',
+      count: clientCandidates.length,
+      error: `Se detectaron ${clientCandidates.length} cuentas corporativas vinculadas a esta empresa. Concilie manualmente los registros antes de gestionar credenciales.`,
+    };
+  }
+
+  const matchedProfileIds = new Set(aliasRows.map((a) => a.profile_id as string));
+  const activeMatchedCandidates = clientCandidates.filter(
+    (c) => matchedProfileIds.has(c.id) && c.is_active !== false
+  );
+
+  if (activeMatchedCandidates.length !== 1) {
+    return {
+      status: 'conflict',
+      count: clientCandidates.length,
+      error: `Se detectaron ${clientCandidates.length} cuentas corporativas vinculadas a esta empresa sin identidad administrativa activa unívoca. Concilie manualmente los registros antes de gestionar credenciales.`,
+    };
+  }
+
+  return verifyCorporateAuthCandidate(
+    supabaseAdmin,
+    activeMatchedCandidates[0],
+    expectedRealEmail,
+    expectedInternalEmail,
+    expectedLegacyEmail
+  );
+}
