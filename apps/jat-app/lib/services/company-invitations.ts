@@ -75,65 +75,68 @@ export async function getCompanyUsersAndInvitations(): Promise<{
     return { data: null, error: scope.error, status: scope.status };
   }
 
-  const { supabase, rootCompanyId } = scope;
+  const { supabase } = scope;
 
-  const [membersRes, invitationsRes, branchesRes] = await Promise.all([
-    supabase
-      .from('company_users')
-      .select('id, profile_id, company_id, corporate_role, is_active, created_at, profiles:profiles!company_users_profile_id_fkey(full_name)')
-      .eq('root_company_id', rootCompanyId)
-      .order('created_at', { ascending: true }),
-    supabase
-      .from('company_invitations')
-      .select(
-        'id, root_company_id, invited_email, corporate_role, status, expires_at, accepted_at, created_at, company_invitation_branches(branch_company_id)'
-      )
-      .eq('root_company_id', rootCompanyId)
-      .order('created_at', { ascending: false })
-      .limit(50),
-    supabase
-      .from('companies')
-      .select('id, business_name, trade_name, parent_company_id')
-      .or(`id.eq.${rootCompanyId},parent_company_id.eq.${rootCompanyId}`)
-      .eq('status', 'active')
-      .order('business_name', { ascending: true }),
-  ]);
+  const { data: rpcData, error: rpcErr } = await supabase.rpc(
+    'get_company_users_and_invitations_atomic'
+  );
 
-  if (membersRes.error) {
-    return { data: null, error: membersRes.error.message, status: 500 };
-  }
-  if (invitationsRes.error) {
-    return { data: null, error: invitationsRes.error.message, status: 500 };
+  if (rpcErr || !rpcData || typeof rpcData !== 'object') {
+    const code = rpcErr?.code;
+    return {
+      data: null,
+      error: rpcErr?.message || 'Error al consultar miembros e invitaciones corporativas.',
+      status: code === '42501' ? 403 : 500,
+    };
   }
 
-  const members: CompanyMemberRow[] = (membersRes.data || []).map((m) => ({
-    id: m.id,
-    profile_id: m.profile_id,
-    company_id: m.company_id,
-    corporate_role: m.corporate_role as CompanyMemberRow['corporate_role'],
-    is_active: Boolean(m.is_active),
-    created_at: m.created_at,
-    full_name: (m.profiles as unknown as { full_name?: string | null } | null)?.full_name || null,
-  }));
+  const payload = rpcData as {
+    root_company_id?: string;
+    members?: CompanyMemberRow[];
+    invitations?: Array<
+      Omit<CompanyInvitationRow, 'branches'> & {
+        branches?: { branch_company_id: string }[];
+      }
+    >;
+    branches?: CompanyBranchOption[];
+  };
 
-  const invitations: CompanyInvitationRow[] = (invitationsRes.data || []).map((inv) => ({
-    id: inv.id,
-    root_company_id: inv.root_company_id,
-    invited_email: inv.invited_email,
-    corporate_role: inv.corporate_role as 'PRIMARY_ADMIN' | 'REQUESTER',
-    status: inv.status as CompanyInvitationRow['status'],
-    expires_at: inv.expires_at,
-    accepted_at: inv.accepted_at,
-    created_at: inv.created_at,
-    branches: (inv.company_invitation_branches as unknown as { branch_company_id: string }[]) || [],
-  }));
+  const members: CompanyMemberRow[] = Array.isArray(payload.members)
+    ? payload.members.map((m) => ({
+        id: m.id,
+        profile_id: m.profile_id,
+        company_id: m.company_id,
+        corporate_role: m.corporate_role,
+        is_active: Boolean(m.is_active),
+        created_at: m.created_at,
+        full_name: m.full_name || null,
+      }))
+    : [];
+
+  const invitations: CompanyInvitationRow[] = Array.isArray(payload.invitations)
+    ? payload.invitations.map((inv) => ({
+        id: inv.id,
+        root_company_id: inv.root_company_id,
+        invited_email: inv.invited_email,
+        corporate_role: inv.corporate_role,
+        status: inv.status,
+        expires_at: inv.expires_at,
+        accepted_at: inv.accepted_at,
+        created_at: inv.created_at,
+        branches: Array.isArray(inv.branches) ? inv.branches : [],
+      }))
+    : [];
+
+  const branches: CompanyBranchOption[] = Array.isArray(payload.branches)
+    ? payload.branches
+    : [];
 
   return {
     data: {
-      rootCompanyId,
+      rootCompanyId: payload.root_company_id || scope.rootCompanyId,
       members,
       invitations,
-      branches: (branchesRes.data || []) as CompanyBranchOption[],
+      branches,
     },
     error: null,
     status: 200,

@@ -134,6 +134,7 @@ export default function CompanyRidesList({ initialRides = [], companyName }: Com
     try {
       const d = new Date(isoString);
       return d.toLocaleString('es-BO', {
+        timeZone: 'America/La_Paz',
         day: '2-digit',
         month: 'short',
         year: 'numeric',

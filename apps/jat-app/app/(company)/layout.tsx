@@ -148,6 +148,7 @@ export default async function CompanyPortalLayout({
 
   // 2. For CLIENT_USER, verify active link to company_users and retrieve company data
   let companyReportsEnabled = false;
+  let corporateRole: 'PRIMARY_ADMIN' | 'REQUESTER' | null = null;
   if (role === 'CLIENT_USER') {
     const { data: linkData, error: linkError } = await supabase
       .from('company_users')
@@ -226,6 +227,8 @@ export default async function CompanyPortalLayout({
     if (!firstLink.corporate_role || firstLink.corporate_role === 'LEGACY_SHARED') {
       redirect('/login?error=unauthorized_role');
     }
+    corporateRole =
+      firstLink.corporate_role === 'PRIMARY_ADMIN' ? 'PRIMARY_ADMIN' : 'REQUESTER';
 
     // Estado D: Membresía encontrada pero empresa inactiva o no disponible
     const company = firstLink.companies;
@@ -269,6 +272,7 @@ export default async function CompanyPortalLayout({
       userName={profile?.full_name || 'Usuario Empresa'}
       avatarUrl={profile?.avatar_url || ''}
       companyReportsEnabled={companyReportsEnabled}
+      corporateRole={corporateRole}
     >
       <div className="flex-1 flex flex-col min-w-0">
         {children}

@@ -35,8 +35,11 @@ function notifyListeners() {
   listeners.forEach((cb) => cb({ ...connectionState }));
 }
 
+let inFlightHealthCheck: Promise<boolean> | null = null;
+
 /**
- * Executes a real HTTP ping to check if Supabase backend is reachable.
+ * Executes a real HTTP ping against Supabase Auth health endpoint (returns 200 OK
+ * with anon apikey, avoiding normal HTTP 401/405 console noise from /rest/v1/).
  */
 export async function checkRealBackendHealth(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -51,26 +54,36 @@ export async function checkRealBackendHealth(): Promise<boolean> {
     return true;
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000); // 4s timeout
-
-    const res = await fetch(`${supabaseUrl}/rest/v1/`, {
-      method: 'HEAD',
-      headers: {
-        apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    const reachable = res.ok || res.status === 401 || res.status === 404 || res.status === 200;
-    updateState(true, reachable);
-    return reachable;
-  } catch {
-    updateState(true, false);
-    return false;
+  if (inFlightHealthCheck) {
+    return inFlightHealthCheck;
   }
+
+  inFlightHealthCheck = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4000); // 4s timeout
+
+      const res = await fetch(`${supabaseUrl}/auth/v1/health`, {
+        method: 'GET',
+        headers: {
+          apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      const reachable = res.ok;
+      updateState(true, reachable);
+      return reachable;
+    } catch {
+      updateState(true, false);
+      return false;
+    } finally {
+      inFlightHealthCheck = null;
+    }
+  })();
+
+  return inFlightHealthCheck;
 }
 
 function updateState(online: boolean, backendReachable: boolean) {

@@ -3,7 +3,7 @@ import Topbar from '@/components/layout/Topbar';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
-import { Users, ArrowLeft, UserCheck, Mail } from 'lucide-react';
+import { Users, ArrowLeft, UserCheck, Mail, AlertCircle } from 'lucide-react';
 import { Company } from '@/types/database.types';
 import { getCompanyUsersAndInvitations } from '@/lib/services/company-invitations';
 import CompanyUsersClient from './CompanyUsersClient';
@@ -115,12 +115,27 @@ export default async function CompanyUsersPage() {
           </div>
         </div>
 
-        <CompanyUsersClient
-          initialMembers={initialMembers}
-          initialInvitations={initialInvitations}
-          branches={branches}
-          companyDisplayName={companyDisplayName}
-        />
+        {usersDataRes.error || !usersDataRes.data ? (
+          <div
+            role="alert"
+            className="bg-rose-950/50 border border-rose-500/40 rounded-2xl p-6 text-rose-200 space-y-2"
+          >
+            <div className="flex items-center gap-2 font-bold text-sm text-rose-300">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>Error al cargar personal e invitaciones de {companyDisplayName}</span>
+            </div>
+            <p className="text-xs text-rose-200/90">
+              {usersDataRes.error || 'No se pudo obtener la información administrativa desde el servidor.'}
+            </p>
+          </div>
+        ) : (
+          <CompanyUsersClient
+            initialMembers={initialMembers}
+            initialInvitations={initialInvitations}
+            branches={branches}
+            companyDisplayName={companyDisplayName}
+          />
+        )}
       </main>
     </div>
   );

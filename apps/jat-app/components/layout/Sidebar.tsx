@@ -41,6 +41,7 @@ interface SidebarProps {
   userName?: string;
   avatarUrl?: string;
   companyReportsEnabled?: boolean;
+  corporateRole?: 'PRIMARY_ADMIN' | 'REQUESTER' | null;
   allowAdminBackup?: boolean;
 }
 
@@ -49,6 +50,7 @@ export default function Sidebar({
   userName = 'Usuario JAT',
   avatarUrl,
   companyReportsEnabled = false,
+  corporateRole = null,
   allowAdminBackup = false,
 }: SidebarProps) {
   const pathname = usePathname();
@@ -206,7 +208,7 @@ export default function Sidebar({
       label: 'Usuarios & Solicitantes',
       href: '/company/users',
       icon: Users,
-      roles: ['CLIENT_USER'],
+      roles: corporateRole === 'PRIMARY_ADMIN' ? ['CLIENT_USER'] : [],
       exact: true,
     },
     {

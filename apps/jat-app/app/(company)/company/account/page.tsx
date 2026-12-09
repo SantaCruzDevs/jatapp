@@ -211,6 +211,12 @@ export default async function CompanyAccountPortalPage() {
                 <span className="text-[#FDDE12] font-semibold">Empresa / Cliente (CLIENT_USER)</span>
               </div>
               <div>
+                <span className="text-slate-400 block font-medium">Rol Empresarial:</span>
+                <span className="text-slate-200 font-semibold">
+                  {isPrimaryAdmin ? 'Administrador Principal (PRIMARY_ADMIN)' : 'Solicitante (REQUESTER)'}
+                </span>
+              </div>
+              <div>
                 <span className="text-slate-400 block font-medium">Alcance de Acceso:</span>
                 <span className="text-slate-300">Vinculado exclusivamente a los expedientes de esta empresa</span>
               </div>
