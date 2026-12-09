@@ -120,6 +120,7 @@ export async function POST(request: NextRequest) {
 
     // 4. Delegate to authoritative backend creation service
     const serviceParams: CreateCorporateRideParams = {
+      company_id: typeof body.company_id === 'string' && body.company_id.trim() ? body.company_id.trim() : null,
       pickup_address: pickupAddress,
       destination_address: destinationAddress,
       cargo_type: typeof body.cargo_type === 'string' ? body.cargo_type.trim() : null,
@@ -198,7 +199,7 @@ export async function GET() {
       );
     }
 
-    const { data: rides, error: ridesErr } = await getCompanyRides(context.company.id);
+    const { data: rides, error: ridesErr } = await getCompanyRides(context.rootCompanyId);
 
     if (ridesErr) {
       return NextResponse.json(
@@ -214,6 +215,7 @@ export async function GET() {
         business_name: context.company.business_name,
         trade_name: context.company.trade_name,
       },
+      corporate_role: context.corporateRole,
       rides: rides || [],
     });
   } catch (err: unknown) {

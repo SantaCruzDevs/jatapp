@@ -1,21 +1,23 @@
 import { createClient as createServerClient } from '@/lib/supabase/server';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
-import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 import {
   Ride,
   Company,
   Customer,
   CompanyContract,
   Profile,
-  RidePriority,
   PaymentMethod,
   CompanyDestination,
   CompanyFavoriteDriver,
   EffectiveCompanyContractResolution,
 } from '@/types/database.types';
 
+export type CorporateRole = 'PRIMARY_ADMIN' | 'REQUESTER' | 'LEGACY_SHARED';
+
 export interface CorporatePortalContext {
   company: Company;
+  corporateRole: CorporateRole;
+  rootCompanyId: string;
+  customerId: string | null;
   activeContract: CompanyContract | null;
   contractResolution: EffectiveCompanyContractResolution | null;
   ticketAllowed: boolean;
@@ -27,6 +29,7 @@ export interface CorporatePortalContext {
 }
 
 export interface CreateCorporateRideParams {
+  company_id?: string | null;
   requester_person?: string;
   customer_id?: string | null;
   destination_id?: string | null;
@@ -63,6 +66,8 @@ export interface CreateCorporateRideResult {
 }
 
 export interface CorporateRideDetails extends Ride {
+  root_company_id_snapshot?: string | null;
+  operational_unit_type?: 'MATRIX' | 'BRANCH';
   driver?: {
     id: string;
     movil_number: number;
@@ -85,37 +90,10 @@ export interface CorporateRideDetails extends Ride {
  * Returns an administrative Supabase client using Service Role
  * for internal authoritative queries.
  */
-function getAdminClient() {
-  // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'lib/services/corporate-rides') : undefined;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error('Configuración de servidor incompleta: Credenciales de servicio no disponibles.');
-  }
-
-  return createAdminClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
-
-/**
- * Resolves the authenticated corporate context for a given user:
- * - Checks company link in company_users
- * - Validates company status
- * - Checks active contract and ticket eligibility
- * - Fetches registered company contacts
- * - Fetches active contractual destinations (company_destinations)
- * - Fetches active favorite drivers if enabled (company_favorite_drivers)
- */
 export async function getCorporatePortalContext(
   userId: string
 ): Promise<CorporatePortalContext | null> {
   const supabase = await createServerClient();
-  const admin = getAdminClient();
 
   // 1. Fetch user profile
   const { data: profile } = await supabase
@@ -126,16 +104,22 @@ export async function getCorporatePortalContext(
 
   if (!profile) return null;
 
-  // 2. Fetch company user link
+  // 2. Fetch active company user link (LEGACY_SHARED is denied portal access per D-047/H-24)
   const { data: linkData } = await supabase
     .from('company_users')
-    .select('company_id, companies(*)')
+    .select('company_id, corporate_role, root_company_id, customer_id, is_active, companies:companies!company_users_company_id_fkey(*)')
     .eq('profile_id', userId)
-    .single();
+    .eq('is_active', true)
+    .maybeSingle();
 
   if (!linkData || !linkData.companies) return null;
 
+  const corporateRole = (linkData.corporate_role || 'LEGACY_SHARED') as CorporateRole;
+  if (corporateRole === 'LEGACY_SHARED') return null;
+
   const company = (linkData.companies as unknown) as Company;
+  const rootCompanyId = (linkData.root_company_id as string | null) || company.parent_company_id || company.id;
+  const customerId = (linkData.customer_id as string | null) || null;
 
   // 3. Canonical contract resolution (America/La_Paz, Matrix -> Branch inheritance, expired_operative)
   const { data: contractResRows, error: contractResErr } = await supabase.rpc(
@@ -151,7 +135,7 @@ export async function getCorporatePortalContext(
 
   let activeContract: CompanyContract | null = null;
   if (contractResolution?.ticket_allowed && contractResolution.contract_id) {
-    const { data: contractRow } = await admin
+    const { data: contractRow } = await supabase
       .from('company_contracts')
       .select('*')
       .eq('id', contractResolution.contract_id)
@@ -161,7 +145,7 @@ export async function getCorporatePortalContext(
 
   const ticketAllowed = Boolean(contractResolution?.ticket_allowed);
 
-  // 4. Fetch registered contacts of this company
+  // 4. Fetch registered contacts of this company (subject to customers_select_policy RLS)
   const { data: contactsData } = await supabase
     .from('customers')
     .select('*')
@@ -178,12 +162,12 @@ export async function getCorporatePortalContext(
     console.error('Error in resolve_effective_company_destinations:', destErr);
   }
 
-  // 6. Fetch favorite drivers if enabled by company policy
+  // 6. Fetch favorite drivers if enabled by company policy (using authenticated RLS client)
   const favoriteDriversEnabled = Boolean(company.favorite_drivers_enabled);
   let favoriteDrivers: CompanyFavoriteDriver[] = [];
 
   if (favoriteDriversEnabled) {
-    const { data: favsData } = await admin
+    const { data: favsData } = await supabase
       .from('company_favorite_drivers')
       .select(`
         *,
@@ -212,6 +196,9 @@ export async function getCorporatePortalContext(
 
   return {
     company,
+    corporateRole,
+    rootCompanyId,
+    customerId,
     activeContract,
     contractResolution: contractResolution || null,
     ticketAllowed,
@@ -313,15 +300,6 @@ export async function createCorporateRide(
     // Resolve requester person
     const requesterPerson = params.requester_person?.trim() || context.userProfile?.full_name || 'Personal Corporativo';
 
-    // Validate customer_id if provided
-    let validCustomerId: string | null = null;
-    if (params.customer_id) {
-      const matchContact = context.contacts.find((c) => c.id === params.customer_id);
-      if (matchContact) {
-        validCustomerId = matchContact.id;
-      }
-    }
-
     // 2. Validate payment method against company contract
     const paymentMethod = params.payment_method;
     if (!['Efectivo', 'QR', 'Ticket'].includes(paymentMethod)) {
@@ -341,11 +319,12 @@ export async function createCorporateRide(
     }
 
     const supabase = await createServerClient();
-    const admin = getAdminClient();
+
+    const targetCompanyId = params.company_id?.trim() || company.id;
 
     // 3. Authoritative Contractual Route & Pricing Resolution in PostgreSQL (OWN > INHERITED > NONE)
     const { data: fareRows, error: fareErr } = await supabase.rpc('resolve_effective_corporate_fare', {
-      p_company_id: company.id,
+      p_company_id: targetCompanyId,
       p_pickup_address: pickupAddress,
       p_destination_address: destinationAddress,
       p_destination_id: params.destination_id || null,
@@ -369,16 +348,12 @@ export async function createCorporateRide(
       canonical_destination_address?: string | null;
     } | null;
 
-    let initialFare: number;
-    let totalFare: number;
     let fareStatus: 'confirmed' | 'pending_confirmation';
     let matchedLabel: string | null = null;
     let authoritativePickup = pickupAddress;
     let authoritativeDestination = destinationAddress;
 
     if (resolvedFare?.matched && Number(resolvedFare.base_fare) > 0) {
-      initialFare = Number(resolvedFare.base_fare);
-      totalFare = Number(resolvedFare.base_fare);
       fareStatus = 'confirmed';
       matchedLabel = resolvedFare.destination_label;
       if (resolvedFare.canonical_origin_address) {
@@ -388,18 +363,8 @@ export async function createCorporateRide(
         authoritativeDestination = resolvedFare.canonical_destination_address;
       }
     } else {
-      initialFare = 0.00;
-      totalFare = 0.00;
       fareStatus = 'pending_confirmation';
       matchedLabel = null;
-    }
-
-    // 4. Generate atomic official sequential ride code
-    const { data: serverRideCode, error: rpcErr } = await supabase.rpc('generate_next_ride_code', {
-      p_payment_method: paymentMethod,
-    });
-    if (rpcErr) {
-      console.error('Error generando correlativo de carrera:', rpcErr);
     }
 
     // Combine cargo description and delivery observations cleanly
@@ -407,66 +372,35 @@ export async function createCorporateRide(
       ? `[${params.cargo_type.trim()}] ${cargoDescription}`
       : cargoDescription;
 
-    const formattedObservations = `Destinatario: ${recipientName} | Instrucciones: ${instructions}`;
+    const formattedObservations = `Destinatario: ${recipientName} | Instrucciones: ${instructions} | Solicitante: ${requesterPerson} | Pago: ${paymentMethod}`;
 
-    // 5. Construct secure payload
-    const ridePayload = {
-      ride_code: serverRideCode || undefined,
-      company_id: company.id,
-      customer_id: validCustomerId,
-      requester_company: company.trade_name || company.business_name,
-      requester_person: requesterPerson,
-      pickup_address: authoritativePickup,
-      destination_address: authoritativeDestination,
-      initial_fare: initialFare,
-      wait_time_minutes: 0,
-      wait_time_cost: 0.00,
-      total_fare: totalFare,
-      status: 'pending',
-      priority: 'high' as RidePriority, // Fixed standard corporate priority
-      driver_id: null,
-      payment_method: paymentMethod,
-      cargo_description: formattedCargo,
-      observations: formattedObservations,
-      created_by: userId,
-      fare_status: fareStatus,
-      fare_confirmed_at: fareStatus === 'confirmed' ? new Date().toISOString() : null,
-      fare_confirmed_by: null,
-    };
+    // 4. Create ride atomically via SECURITY DEFINER RPC (enforces PRIMARY_ADMIN / REQUESTER + matrix direct or branch + LEGACY_SHARED isolation)
+    const { data: newRideId, error: createRpcErr } = await supabase.rpc('create_corporate_ride_atomic', {
+      p_company_id: targetCompanyId,
+      p_pickup_address: authoritativePickup,
+      p_destination_address: authoritativeDestination,
+      p_observations: formattedObservations,
+      p_cargo_description: formattedCargo,
+    });
 
-    const { data: newRide, error: insertErr } = await admin
-      .from('rides')
-      .insert([ridePayload])
-      .select()
-      .single();
-
-    if (insertErr || !newRide) {
-      console.error('Error insertando carrera corporativa:', insertErr);
-      return { ride: null, error: insertErr?.message || 'Error al guardar la solicitud de carrera.' };
+    if (createRpcErr || !newRideId) {
+      console.error('Error en create_corporate_ride_atomic:', createRpcErr);
+      return { ride: null, error: createRpcErr?.message || 'Error al guardar la solicitud de carrera.' };
     }
 
-    // 6. Record timeline audit entry
-    const timelineEventTitle = fareStatus === 'confirmed'
-      ? 'Carrera Creada — Portal Corporativo'
-      : 'Carrera Creada — Tarifa Pendiente';
+    // Fetch created ride respecting RLS
+    const { data: newRide, error: fetchRideErr } = await supabase
+      .from('rides')
+      .select('*')
+      .eq('id', newRideId)
+      .single();
 
-    const timelineDescription = fareStatus === 'confirmed'
-      ? `Solicitud ${newRide.ride_code} registrada con tarifa pactada Bs. ${totalFare.toFixed(2)}${matchedLabel ? ` (Convenio: ${matchedLabel})` : ''}. Solicitada por ${requesterPerson}.`
-      : `Solicitud ${newRide.ride_code} registrada con TARIFA PENDIENTE DE COTIZACIÓN por Central. Ruta fuera de tarifario. Solicitada por ${requesterPerson}.`;
+    if (fetchRideErr || !newRide) {
+      console.error('Error recuperando carrera corporativa creada:', fetchRideErr);
+      return { ride: null, error: fetchRideErr?.message || 'Error al recuperar la carrera registrada.' };
+    }
 
-    await admin.from('ride_timeline').insert([
-      {
-        ride_id: newRide.id,
-        status_from: null,
-        status_to: 'pending',
-        event_title: timelineEventTitle,
-        event_description: timelineDescription,
-        actor_id: userId,
-        created_at: new Date().toISOString(),
-      },
-    ]);
-
-    // 7. Favorite Driver Assignment Handling
+    // 5. Favorite Driver Assignment Handling
     let favoriteAssignmentResult: FavoriteAssignmentResult | null = null;
     let finalRide = newRide as Ride;
 
@@ -489,8 +423,7 @@ export async function createCorporateRide(
       } else if (assignData) {
         favoriteAssignmentResult = assignData as FavoriteAssignmentResult;
         if (assignData.assigned) {
-          // Fetch updated ride row with assigned driver_id and status
-          const { data: updatedRide } = await admin
+          const { data: updatedRide } = await supabase
             .from('rides')
             .select('*')
             .eq('id', newRide.id)
@@ -521,13 +454,13 @@ export async function createCorporateRide(
  * Joins driver details and corporate ticket information.
  */
 export async function getCompanyRides(
-  companyId: string,
+  rootCompanyId: string,
   limit: number = 50
 ): Promise<{ data: CorporateRideDetails[] | null; error: string | null }> {
   try {
-    const admin = getAdminClient();
+    const supabase = await createServerClient();
 
-    const { data, error } = await admin
+    const { data, error } = await supabase
       .from('rides')
       .select(`
         *,
@@ -548,7 +481,7 @@ export async function getCompanyRides(
           status
         )
       `)
-      .eq('company_id', companyId)
+      .eq('root_company_id_snapshot', rootCompanyId)
       .order('created_at', { ascending: false })
       .limit(limit);
 
@@ -557,7 +490,15 @@ export async function getCompanyRides(
       return { data: null, error: error.message };
     }
 
-    return { data: (data || []) as unknown as CorporateRideDetails[], error: null };
+    const enriched = ((data || []) as unknown as CorporateRideDetails[]).map((r) => ({
+      ...r,
+      operational_unit_type:
+        r.company_id && r.root_company_id_snapshot && r.company_id === r.root_company_id_snapshot
+          ? ('MATRIX' as const)
+          : ('BRANCH' as const),
+    }));
+
+    return { data: enriched, error: null };
   } catch (err: unknown) {
     console.error('Excepción en getCompanyRides:', err);
     return { data: null, error: (err as Error).message || 'Error al consultar carreras.' };

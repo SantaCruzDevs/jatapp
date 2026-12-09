@@ -4,6 +4,8 @@ import {
   getOfflineRides,
   updateOperationStatus,
   clearSyncedOfflineData,
+  getOrCreateOfflineDeviceId,
+  getNextLocalSeq,
   OfflineOperation,
   OfflineRide,
 } from '@/lib/offline/db';
@@ -79,10 +81,16 @@ export async function syncOfflineOperations(): Promise<SyncProgressResult> {
         await updateOperationStatus(op.operation_id, 'SYNCING');
       }
 
-      const idempotencyKey = `sync_${ride.offline_id}_${ride.updated_at}`;
+      const primaryOp = ops[ops.length - 1];
+      const uuidMatch = primaryOp.operation_id.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      const normalizedOpId = uuidMatch ? uuidMatch[0] : crypto.randomUUID();
+      const deviceId = primaryOp.device_id || getOrCreateOfflineDeviceId();
+      const localSeq = typeof primaryOp.local_seq === 'number' ? primaryOp.local_seq : getNextLocalSeq(ride.offline_id);
+      const expectedRevision = typeof ride.server_revision === 'number' ? ride.server_revision : 0;
+      const idempotencyKey = primaryOp.idempotency_key || `sync_${ride.offline_id}_${normalizedOpId}`;
 
       try {
-        const { data: rideId, error: rpcErr } = await supabase.rpc('sync_offline_ride_atomic', {
+        const { error: rpcErr } = await supabase.rpc('sync_offline_ride_atomic', {
           p_offline_id: ride.offline_id,
           p_ride_code: ride.ride_code,
           p_customer_id: ride.customer_id || null,
@@ -104,15 +112,27 @@ export async function syncOfflineOperations(): Promise<SyncProgressResult> {
           p_created_at: ride.created_at,
           p_updated_at: ride.updated_at,
           p_idempotency_key: idempotencyKey,
+          p_operation_id: normalizedOpId,
+          p_device_id: deviceId,
+          p_local_seq: localSeq,
+          p_expected_revision: expectedRevision,
         });
 
         if (rpcErr) {
           console.error(`Error syncing offline ride ${ride.ride_code}:`, rpcErr);
-          result.failed += ops.length;
+          const isConflict =
+            rpcErr.message?.includes('VERSION_CONFLICT') ||
+            rpcErr.message?.includes('STALE_LOCAL_SEQ') ||
+            rpcErr.code === '40001';
+          if (isConflict) {
+            result.conflicts += ops.length;
+          } else {
+            result.failed += ops.length;
+          }
           result.errors.push(`Carrera ${ride.ride_code}: ${rpcErr.message}`);
 
           for (const op of ops) {
-            await updateOperationStatus(op.operation_id, 'ERROR', rpcErr.message);
+            await updateOperationStatus(op.operation_id, isConflict ? 'CONFLICT' : 'ERROR', rpcErr.message);
           }
         } else {
           // Success: Mark ops as SYNCED

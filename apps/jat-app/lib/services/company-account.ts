@@ -94,6 +94,66 @@ export interface CompanyAccountSummary {
 }
 
 /**
+ * Enforces D-048 financial access control:
+ * - Internal staff (SUPERADMIN, ADMIN, SUPERVISOR, OPERATOR) may access any company.
+ * - CLIENT_USER may access financial data ONLY if active PRIMARY_ADMIN of the target company's root scope.
+ * - REQUESTER and LEGACY_SHARED are strictly denied.
+ */
+async function assertFinancialAccountAccess(
+  supabase: ReturnType<typeof createClient>,
+  companyId?: string
+): Promise<Error | null> {
+  const { data: { user }, error: authErr } = await supabase.auth.getUser();
+  if (authErr || !user) {
+    return new Error('Sesión no válida o expirada.');
+  }
+
+  const { data: profile, error: profErr } = await supabase
+    .from('profiles')
+    .select('role, is_active')
+    .eq('id', user.id)
+    .single();
+
+  if (profErr || !profile || !profile.is_active) {
+    return new Error('Cuenta inactiva o no autorizada.');
+  }
+
+  if (['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(profile.role)) {
+    return null;
+  }
+
+  if (profile.role !== 'CLIENT_USER') {
+    return new Error('Acceso financiero denegado.');
+  }
+
+  const { data: membership } = await supabase
+    .from('company_users')
+    .select('company_id, root_company_id, corporate_role, is_active')
+    .eq('profile_id', user.id)
+    .eq('is_active', true)
+    .maybeSingle();
+
+  if (!membership || membership.corporate_role !== 'PRIMARY_ADMIN') {
+    return new Error('Acceso financiero restringido exclusivamente al Administrador Principal de la empresa (D-048).');
+  }
+
+  if (companyId && membership.root_company_id !== companyId && membership.company_id !== companyId) {
+    const { data: targetCo } = await supabase
+      .from('companies')
+      .select('id, parent_company_id')
+      .eq('id', companyId)
+      .maybeSingle();
+
+    const targetRoot = targetCo?.parent_company_id || targetCo?.id;
+    if (!targetRoot || targetRoot !== membership.root_company_id) {
+      return new Error('No tiene permisos financieros sobre la empresa solicitada.');
+    }
+  }
+
+  return null;
+}
+
+/**
  * Calculates ALWAYS-HISTORICAL consolidated corporate current account summary for a company.
  * Never depends on UI date filters.
  */
@@ -101,6 +161,10 @@ export async function getCompanyAccountSummary(
   companyId: string
 ): Promise<{ summary: CompanyAccountSummary | null; error: Error | null }> {
   const supabase = createClient();
+  const accessErr = await assertFinancialAccountAccess(supabase, companyId);
+  if (accessErr) {
+    return { summary: null, error: accessErr };
+  }
 
   // 1. Fetch Company details
   const { data: company, error: compErr } = await supabase
@@ -188,6 +252,10 @@ export async function getCompanyAccountIndicatorDetails(
   companyId: string
 ): Promise<{ details: CompanyIndicatorDetails | null; error: Error | null }> {
   const supabase = createClient();
+  const accessErr = await assertFinancialAccountAccess(supabase, companyId);
+  if (accessErr) {
+    return { details: null, error: accessErr };
+  }
 
   const { data: company, error: compErr } = await supabase
     .from('companies')
@@ -330,6 +398,10 @@ export async function getCompanyAccountMovements(
   endDate?: string
 ): Promise<{ movements: CompanyMovement[] | null; error: Error | null }> {
   const supabase = createClient();
+  const accessErr = await assertFinancialAccountAccess(supabase, companyId);
+  if (accessErr) {
+    return { movements: null, error: accessErr };
+  }
   const movements: CompanyMovement[] = [];
 
   interface RawPayRow {
@@ -468,6 +540,10 @@ export async function getPaymentAllocatedRides(
   paymentId: string
 ): Promise<{ allocations: AllocatedRideItem[]; error: Error | null }> {
   const supabase = createClient();
+  const accessErr = await assertFinancialAccountAccess(supabase);
+  if (accessErr) {
+    return { allocations: [], error: accessErr };
+  }
 
   const { data: allocData, error: allocErr } = await supabase
     .from('company_payment_allocations')

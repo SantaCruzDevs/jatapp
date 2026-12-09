@@ -63,7 +63,7 @@ export async function getRides(filters?: { status?: RideStatus; search?: string 
         full_name,
         phone
       ),
-      company:companies (
+      company:companies!rides_company_id_fkey (
         id,
         business_name
       )

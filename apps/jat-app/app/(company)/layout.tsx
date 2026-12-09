@@ -146,18 +146,22 @@ export default async function CompanyPortalLayout({
   const role: 'CLIENT_USER' = profileData.role;
   const profile = profileData;
 
-  // 2. For CLIENT_USER, verify link to company_users and retrieve company data
+  // 2. For CLIENT_USER, verify active link to company_users and retrieve company data
   let companyReportsEnabled = false;
   if (role === 'CLIENT_USER') {
     const { data: linkData, error: linkError } = await supabase
       .from('company_users')
-      .select('company_id, companies(*)')
+      .select('company_id, corporate_role, companies:companies!company_users_company_id_fkey(*)')
       .eq('profile_id', user.id)
-      .limit(1);
+      .eq('is_active', true);
 
-    // Estado B: Error de consulta o infraestructura
-    if (linkError) {
-      console.error('[CompanyPortalLayout] Error al consultar vinculación empresarial:', linkError.message);
+    // Estado B: Error de consulta, infraestructura o inconsistencia (múltiples membresías activas)
+    if (linkError || (linkData && linkData.length > 1)) {
+      if (linkError) {
+        console.error('[CompanyPortalLayout] Error al consultar vinculación empresarial:', linkError.message);
+      } else {
+        console.error('[CompanyPortalLayout] Inconsistencia de datos: múltiples membresías activas para usuario:', user.id);
+      }
       return (
         <DashboardLayoutClient
           role={role}
@@ -214,8 +218,17 @@ export default async function CompanyPortalLayout({
       );
     }
 
+    // Estado C2: Membresía legacy sin aislamiento corporativo (denegada por D-047)
+    const firstLink = linkData[0] as unknown as {
+      corporate_role?: string | null;
+      companies?: Company | null;
+    };
+    if (!firstLink.corporate_role || firstLink.corporate_role === 'LEGACY_SHARED') {
+      redirect('/login?error=unauthorized_role');
+    }
+
     // Estado D: Membresía encontrada pero empresa inactiva o no disponible
-    const company = (linkData[0] as unknown as { companies?: Company | null })?.companies;
+    const company = firstLink.companies;
 
     if (!company || company.status !== 'active') {
       const isSuspendedOrInactive = Boolean(company && (company.status === 'suspended' || company.status === 'inactive'));

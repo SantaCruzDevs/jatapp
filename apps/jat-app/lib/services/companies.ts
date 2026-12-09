@@ -175,7 +175,7 @@ export async function getCompanyUsers(companyId: string): Promise<(CompanyUser &
   const supabase = createBrowserClient();
   const { data, error } = await supabase
     .from('company_users')
-    .select('*, profile:profiles(*)')
+    .select('*, profile:profiles!company_users_profile_id_fkey(*)')
     .eq('company_id', companyId)
     .order('created_at', { ascending: false });
 

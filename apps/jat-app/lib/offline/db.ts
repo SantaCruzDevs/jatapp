@@ -26,6 +26,7 @@ export interface OfflineRide {
   created_at: string;
   updated_at: string;
   is_offline_only: boolean;
+  server_revision?: number;
 }
 
 export type OfflineOperationType =
@@ -44,6 +45,36 @@ export interface OfflineOperation {
   status: 'PENDING' | 'SYNCING' | 'SYNCED' | 'ERROR' | 'CONFLICT';
   retry_count: number;
   error_message?: string | null;
+  device_id?: string;
+  local_seq?: number;
+  idempotency_key?: string;
+}
+
+const DEVICE_ID_STORAGE_KEY = 'jatapp_offline_device_id';
+
+export function getOrCreateOfflineDeviceId(): string {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return '00000000-0000-4000-8000-000000000000';
+  }
+  const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+  if (existing && existing.trim()) return existing;
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+  return generated;
+}
+
+export function getNextLocalSeq(offlineRideId: string): number {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return 1;
+  }
+  const key = `jatapp_offline_seq_${offlineRideId}`;
+  const current = Number(window.localStorage.getItem(key) || '0');
+  const next = Number.isFinite(current) && current >= 0 ? current + 1 : 1;
+  window.localStorage.setItem(key, String(next));
+  return next;
 }
 
 export interface DriverCacheItem {

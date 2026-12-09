@@ -28,14 +28,20 @@ export default async function CompanyAccountPortalPage() {
     redirect('/login');
   }
 
-  // Resolve linked company via company_users using auth.uid()
+  // Resolve active linked company via company_users using auth.uid()
   const { data: linkData } = await supabase
     .from('company_users')
-    .select('company_id, companies(*)')
+    .select('company_id, corporate_role, is_active, companies:companies!company_users_company_id_fkey(*)')
     .eq('profile_id', user.id)
-    .single();
+    .eq('is_active', true)
+    .maybeSingle();
 
-  const company = (linkData?.companies as unknown) as Company | undefined;
+  if (!linkData || linkData.corporate_role === 'LEGACY_SHARED') {
+    redirect('/login');
+  }
+
+  const isPrimaryAdmin = linkData.corporate_role === 'PRIMARY_ADMIN';
+  const company = (linkData.companies as unknown) as Company | undefined;
   const companyDisplayName = company?.trade_name || company?.business_name || 'Cuenta Corporativa';
 
   let contractResolution: EffectiveCompanyContractResolution | null = null;
@@ -282,26 +288,28 @@ export default async function CompanyAccountPortalPage() {
               </span>
             </Link>
 
-            <Link
-              href="/company/users"
-              className="p-4 bg-[#0F172A] hover:bg-[#0F172A]/80 border border-[#334155] hover:border-[#FDDE12]/60 rounded-xl transition-all group flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <Users className="w-5 h-5 text-sky-400" />
-                  <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
+            {isPrimaryAdmin && (
+              <Link
+                href="/company/users"
+                className="p-4 bg-[#0F172A] hover:bg-[#0F172A]/80 border border-[#334155] hover:border-[#FDDE12]/60 rounded-xl transition-all group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <Users className="w-5 h-5 text-sky-400" />
+                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
+                  </div>
+                  <h4 className="text-xs font-bold text-white group-hover:text-[#FDDE12] transition-colors">
+                    Usuarios & Solicitantes
+                  </h4>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Gestión de personal
+                  </p>
                 </div>
-                <h4 className="text-xs font-bold text-white group-hover:text-[#FDDE12] transition-colors">
-                  Usuarios & Solicitantes
-                </h4>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Gestión de personal
-                </p>
-              </div>
-              <span className="mt-3 text-[9px] font-semibold text-sky-400/90 bg-sky-400/10 px-2 py-0.5 rounded w-fit">
-                Fase 2
-              </span>
-            </Link>
+                <span className="mt-3 text-[9px] font-semibold text-sky-400/90 bg-sky-400/10 px-2 py-0.5 rounded w-fit">
+                  Admin Principal
+                </span>
+              </Link>
+            )}
           </div>
         </div>
       </main>

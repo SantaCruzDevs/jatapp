@@ -399,7 +399,7 @@ export async function GET(request: NextRequest) {
 
     const { data: companyUserData } = await supabaseAdmin
       .from('company_users')
-      .select('profile_id, company:companies(id, business_name, trade_name, nit)')
+      .select('profile_id, company:companies!company_users_company_id_fkey(id, business_name, trade_name, nit)')
       .in('profile_id', Array.from(allowedIds));
 
     const companyMap: Record<string, unknown> = {};

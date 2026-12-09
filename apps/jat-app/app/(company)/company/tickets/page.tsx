@@ -25,8 +25,9 @@ export default async function CompanyTicketsPage() {
   // Resolve linked company via company_users using auth.uid()
   const { data: linkData } = await supabase
     .from('company_users')
-    .select('company_id, companies(*)')
+    .select('company_id, companies:companies!company_users_company_id_fkey(*)')
     .eq('profile_id', user.id)
+    .eq('is_active', true)
     .single();
 
   const company = (linkData?.companies as unknown) as Company | undefined;

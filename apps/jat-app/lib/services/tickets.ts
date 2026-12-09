@@ -190,7 +190,7 @@ export async function getDigitalTickets(params?: {
         full_name,
         phone
       ),
-      company:companies (
+      company:companies!rides_company_id_fkey (
         id,
         business_name,
         trade_name,
@@ -280,10 +280,10 @@ export async function getDigitalTickets(params?: {
     return { data: null, error: new Error(error.message) };
   }
 
-  // Also query corporate tickets to match ticket_codes if present
+  // Query corporate_tickets_requester_v (excludes settlement_id per D-053, enforces corporate_tickets_select_policy via security_invoker)
   const { data: corporateTickets } = await supabase
-    .from('corporate_tickets')
-    .select('*');
+    .from('corporate_tickets_requester_v')
+    .select('id, ride_id, driver_id, amount, ticket_code, status, created_at, updated_at');
 
   const corpMap = new Map<string, { id: string; ticket_code: string; status: string }>();
   if (corporateTickets) {
@@ -417,7 +417,7 @@ export async function getDigitalTicketByCode(code: string): Promise<{ ticket: Di
       full_name,
       phone
     ),
-    company:companies (
+    company:companies!rides_company_id_fkey (
       id,
       business_name,
       nit,
@@ -436,13 +436,13 @@ export async function getDigitalTicketByCode(code: string): Promise<{ ticket: Di
 
   let { data: ride } = await query.maybeSingle();
 
-  // 2. If not found directly, check corporate_tickets by ticket_code
+  // 2. If not found directly, check corporate_tickets_requester_v by ticket_code (excludes settlement_id per D-053)
   let corpRecord = null;
   if (!ride) {
     const numericPart = rideCodeTarget.replace(/^JAT-/, '');
     const { data: corp } = await supabase
-      .from('corporate_tickets')
-      .select('*')
+      .from('corporate_tickets_requester_v')
+      .select('id, ride_id, driver_id, amount, ticket_code, status, created_at, updated_at')
       .or(`ticket_code.eq.${cleanCode},ticket_code.eq.TC-${numericPart},ticket_code.eq.TK-${numericPart},ticket_code.eq.TK-JAT-${numericPart},ticket_code.eq.VALE-${numericPart}`)
       .maybeSingle();
 
@@ -458,8 +458,8 @@ export async function getDigitalTicketByCode(code: string): Promise<{ ticket: Di
     }
   } else {
     const { data: corp } = await supabase
-      .from('corporate_tickets')
-      .select('*')
+      .from('corporate_tickets_requester_v')
+      .select('id, ride_id, driver_id, amount, ticket_code, status, created_at, updated_at')
       .eq('ride_id', ride.id)
       .maybeSingle();
     corpRecord = corp;

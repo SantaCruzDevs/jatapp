@@ -220,7 +220,7 @@ export async function resolveLoginAliasServerSide(
   const companyId = matchingCompanies[0].id;
   const { data: links, error: linksErr } = await supabaseAdmin
     .from('company_users')
-    .select('profile_id, profiles(id, role)')
+    .select('profile_id, profiles:profiles!company_users_profile_id_fkey(id, role)')
     .eq('company_id', companyId);
 
   if (linksErr) {
@@ -473,7 +473,7 @@ export async function resolveDeterministicCorporateProfile(
 
   const { data: links, error: linksErr } = await supabaseAdmin
     .from('company_users')
-    .select('profile_id, created_at, profiles(id, full_name, role, is_active, must_change_password, password_changed_at, created_at)')
+    .select('profile_id, created_at, profiles:profiles!company_users_profile_id_fkey(id, full_name, role, is_active, must_change_password, password_changed_at, created_at)')
     .eq('company_id', companyId)
     .order('created_at', { ascending: true });
 
