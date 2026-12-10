@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import Topbar from '@/components/layout/Topbar';
 import { getCurrentUserProfile } from '@/lib/services/auth-server';
 import {
@@ -31,7 +32,12 @@ interface QuickAccessModule {
 export default async function AdminDashboardPage() {
   const { user, profile } = await getCurrentUserProfile();
 
-  const userRole = (profile?.role || user?.user_metadata?.role || 'ADMIN').toUpperCase();
+  const validRoles = ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'DRIVER', 'CLIENT_USER'];
+  if (!user || !profile?.role || !validRoles.includes(profile.role)) {
+    redirect('/login?error=unauthorized_role');
+  }
+
+  const userRole = profile.role.toUpperCase();
   const isSuperAdmin = userRole === 'SUPERADMIN';
 
   const roleLabels: Record<string, string> = {

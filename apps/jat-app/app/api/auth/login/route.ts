@@ -147,7 +147,17 @@ export async function POST(request: NextRequest) {
     // Limpiar únicamente la cubeta ip_id autenticada (sin borrar historial de otras IPs)
     await rateLimiter.clearFailure?.(clientIp, rateLimitIdKey);
 
-    const role = profile.role || authData.user.user_metadata?.role || 'CLIENT_USER';
+    const validRoles = ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'DRIVER', 'CLIENT_USER'];
+    if (!profile.role || !validRoles.includes(profile.role)) {
+      await supabaseServer.auth.signOut({ scope: 'local' });
+      await rateLimiter.recordFailure?.(clientIp, rateLimitIdKey);
+      return NextResponse.json(
+        { success: false, error: GENERIC_AUTH_ERROR },
+        { status: 401 }
+      );
+    }
+
+    const role = profile.role;
 
     // Respuesta estrictamente sanitizada: NUNCA incluir authEmail ni alias internos (`D-034`)
     const jsonResponse = NextResponse.json({

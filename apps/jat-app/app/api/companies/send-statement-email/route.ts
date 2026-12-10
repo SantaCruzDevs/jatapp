@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
 import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import { assertPrimaryAdminForCompany } from '@/lib/auth/corporate-guard';
 
 export async function POST(req: Request) {
   try {
@@ -28,26 +29,13 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1. Validate user permissions & multi-tenant access to company
+    // 1. Validate user permissions & multi-tenant access to company (D-048: PRIMARY_ADMIN only for CLIENT_USER)
     const { data: userRole } = await supabase.rpc('get_user_role');
     const role = userRole as string | null;
 
-    if (role === 'CLIENT_USER') {
-      const { data: compUser } = await supabase
-        .from('company_users')
-        .select('id')
-        .eq('profile_id', userId)
-        .eq('company_id', company_id)
-        .single();
-
-      if (!compUser) {
-        return NextResponse.json(
-          { success: false, error: 'Acceso denegado: no tiene permisos para gestionar esta empresa.' },
-          { status: 403 }
-        );
-      }
-    } else if (!role || !['SUPERADMIN', 'ADMIN', 'SUPERVISOR'].includes(role)) {
-      return NextResponse.json({ success: false, error: 'Acceso denegado.' }, { status: 403 });
+    const guard = await assertPrimaryAdminForCompany(supabase, userId, role, company_id);
+    if (!guard.ok) {
+      return NextResponse.json({ success: false, error: guard.error }, { status: guard.status });
     }
 
     // 2. Fetch company business name and registered email directly from database (Authoritative Source)

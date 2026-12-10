@@ -66,6 +66,27 @@ export async function updateDriverStatus(driverId: string, status: DriverStatus)
 }
 
 /**
+ * Updates the authenticated DRIVER's own availability ('available' | 'offline')
+ * using the atomic backend RPC `set_driver_availability_atomic`.
+ */
+export async function setDriverAvailability(
+  status: 'available' | 'offline'
+): Promise<{ error: Error | null }> {
+  const supabase = createClient();
+
+  const { error } = await supabase.rpc('set_driver_availability_atomic', {
+    p_status: status,
+  });
+
+  if (error) {
+    console.error('Error setting driver availability:', error);
+    return { error: new Error(error.message) };
+  }
+
+  return { error: null };
+}
+
+/**
  * Retrieves a driver record matching the logged in user's profile ID.
  */
 export async function getDriverByProfileId(profileId: string): Promise<{ driver: DriverWithProfile | null; error: Error | null }> {

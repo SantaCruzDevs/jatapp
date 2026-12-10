@@ -16,7 +16,12 @@ export default async function HomePage() {
     .eq('id', user.id)
     .single();
 
-  const role = profile?.role || user.user_metadata?.role || 'CLIENT_USER';
+  const validRoles = ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR', 'DRIVER', 'CLIENT_USER'];
+  if (!profile?.role || !validRoles.includes(profile.role)) {
+    redirect('/login?error=unauthorized_role');
+  }
+
+  const role = profile.role;
 
   if (['SUPERADMIN', 'ADMIN'].includes(role)) redirect('/admin');
   if (['SUPERVISOR', 'OPERATOR'].includes(role)) redirect('/operations');

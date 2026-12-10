@@ -10,6 +10,14 @@ export async function GET() {
       return activeCheck.response;
     }
 
+    const allowedReadRoles: UserRole[] = ['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'];
+    if (!allowedReadRoles.includes(activeCheck.ctx.role)) {
+      return NextResponse.json(
+        { error: 'No autorizado para consultar la configuración del sistema.' },
+        { status: 403 }
+      );
+    }
+
     const supabaseAdmin = activeCheck.supabaseAdmin;
 
     // 1. Fetch Ticket Format setting (legacy user_permissions fallback)
