@@ -273,26 +273,28 @@ export default async function CompanyAccountPortalPage() {
               </span>
             </Link>
 
-            <Link
-              href="/company/tickets"
-              className="p-4 bg-[#0F172A] hover:bg-[#0F172A]/80 border border-[#334155] hover:border-[#FDDE12]/60 rounded-xl transition-all group flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <FileText className="w-5 h-5 text-emerald-400" />
-                  <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
+            {isPrimaryAdmin && (
+              <Link
+                href="/company/tickets"
+                className="p-4 bg-[#0F172A] hover:bg-[#0F172A]/80 border border-[#334155] hover:border-[#FDDE12]/60 rounded-xl transition-all group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <FileText className="w-5 h-5 text-emerald-400" />
+                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
+                  </div>
+                  <h4 className="text-xs font-bold text-white group-hover:text-[#FDDE12] transition-colors">
+                    Tickets Corporativos
+                  </h4>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Vales y comprobantes
+                  </p>
                 </div>
-                <h4 className="text-xs font-bold text-white group-hover:text-[#FDDE12] transition-colors">
-                  Tickets Corporativos
-                </h4>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Vales y comprobantes
-                </p>
-              </div>
-              <span className="mt-3 text-[9px] font-semibold text-emerald-400/90 bg-emerald-500/10 px-2 py-0.5 rounded w-fit">
-                Próximamente
-              </span>
-            </Link>
+                <span className="mt-3 text-[9px] font-semibold text-emerald-400/90 bg-emerald-500/10 px-2 py-0.5 rounded w-fit">
+                  Próximamente
+                </span>
+              </Link>
+            )}
 
             {isPrimaryAdmin && (
               <Link

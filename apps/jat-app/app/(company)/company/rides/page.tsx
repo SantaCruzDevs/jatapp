@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { getCorporatePortalContext, getCompanyRides } from '@/lib/services/corporate-rides';
+import { getCurrentLaPazDateParts } from '@/lib/dates/la-paz-range';
 import CompanyRidesList from '@/components/corporate/CompanyRidesList';
 
 export default async function CompanyRidesHistoryPage() {
@@ -31,8 +32,12 @@ export default async function CompanyRidesHistoryPage() {
   const { company } = context;
   const companyDisplayName = company.trade_name || company.business_name;
 
-  // Fetch rides for this company
-  const { data: rides } = await getCompanyRides(company.id, 100);
+  // Fetch initial paginated rides for this root company (RLS enforces REQUESTER vs PRIMARY_ADMIN)
+  const ridesRes = await getCompanyRides(context.rootCompanyId, {
+    page: 1,
+    pageSize: 20,
+  });
+  const laPazNow = getCurrentLaPazDateParts();
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#0F172A]">
@@ -89,7 +94,20 @@ export default async function CompanyRidesHistoryPage() {
         </div>
 
         {/* Interactive Rides List & Tracking View */}
-        <CompanyRidesList initialRides={rides || []} companyName={companyDisplayName} />
+        <CompanyRidesList
+          initialRides={ridesRes.data || []}
+          initialTotalCount={ridesRes.totalCount}
+          initialUnfilteredTotalCount={ridesRes.unfilteredTotalCount}
+          initialPage={ridesRes.page}
+          initialPageSize={ridesRes.pageSize}
+          initialTotalPages={ridesRes.totalPages}
+          initialError={ridesRes.error}
+          defaultLaPazDate={laPazNow.ymd}
+          defaultLaPazMonth={laPazNow.ym}
+          defaultLaPazYear={laPazNow.year}
+          defaultLaPazSemester={laPazNow.semester}
+          companyName={companyDisplayName}
+        />
       </main>
     </div>
   );

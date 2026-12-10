@@ -8,6 +8,7 @@ import {
   getCompanyRides,
   CreateCorporateRideParams,
 } from '@/lib/services/corporate-rides';
+import { resolveLaPazDateRange } from '@/lib/dates/la-paz-range';
 
 /**
  * POST /api/company/rides
@@ -182,9 +183,9 @@ export async function POST(request: NextRequest) {
 
 /**
  * GET /api/company/rides
- * Returns all rides belonging to the authenticated company.
+ * Returns paginated, server-filtered rides belonging to the authenticated company/requester.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const activeCheck = await requireActiveApiUser('api/company/rides');
     if (!activeCheck.ok) {
@@ -199,11 +200,56 @@ export async function GET() {
       );
     }
 
-    const { data: rides, error: ridesErr } = await getCompanyRides(context.rootCompanyId);
-
-    if (ridesErr) {
+    const sp = request.nextUrl.searchParams;
+    const statusParam = sp.get('status') || 'all';
+    if (!['all', 'active', 'completed', 'cancelled'].includes(statusParam)) {
       return NextResponse.json(
-        { error: ridesErr },
+        { error: 'Filtro de estado inválido.' },
+        { status: 400 }
+      );
+    }
+
+    const pageRaw = sp.get('page');
+    const pageSizeRaw = sp.get('pageSize');
+    const page = pageRaw ? Number(pageRaw) : 1;
+    const pageSize = pageSizeRaw ? Number(pageSizeRaw) : 20;
+
+    if (!Number.isInteger(page) || page < 1) {
+      return NextResponse.json({ error: 'Número de página inválido.' }, { status: 400 });
+    }
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50) {
+      return NextResponse.json({ error: 'Tamaño de página inválido (1-50).' }, { status: 400 });
+    }
+
+    let dateRange: { startIso: string; endExclusiveIso: string } | null = null;
+    try {
+      dateRange = resolveLaPazDateRange({
+        period: sp.get('period'),
+        date: sp.get('date'),
+        month: sp.get('month'),
+        year: sp.get('year'),
+        semester: sp.get('semester'),
+        from: sp.get('from'),
+        to: sp.get('to'),
+      });
+    } catch (dateErr: unknown) {
+      return NextResponse.json(
+        { error: (dateErr as Error).message || 'Parámetros de fecha inválidos.' },
+        { status: 400 }
+      );
+    }
+
+    const result = await getCompanyRides(context.rootCompanyId, {
+      page,
+      pageSize,
+      status: statusParam as 'all' | 'active' | 'completed' | 'cancelled',
+      search: sp.get('q') || '',
+      dateRange,
+    });
+
+    if (result.error) {
+      return NextResponse.json(
+        { error: result.error },
         { status: 500 }
       );
     }
@@ -216,7 +262,14 @@ export async function GET() {
         trade_name: context.company.trade_name,
       },
       corporate_role: context.corporateRole,
-      rides: rides || [],
+      rides: result.data || [],
+      pagination: {
+        page: result.page,
+        pageSize: result.pageSize,
+        totalCount: result.totalCount,
+        unfilteredTotalCount: result.unfilteredTotalCount,
+        totalPages: result.totalPages,
+      },
     });
   } catch (err: unknown) {
     console.error('Error en GET /api/company/rides:', err);

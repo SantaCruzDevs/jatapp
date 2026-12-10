@@ -1,6 +1,7 @@
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import {
   Ride,
+  RideStatus,
   Company,
   Customer,
   CompanyContract,
@@ -10,6 +11,12 @@ import {
   CompanyFavoriteDriver,
   EffectiveCompanyContractResolution,
 } from '@/types/database.types';
+import {
+  DigitalTicket,
+  formatCorporateTicketCode,
+  formatServiceCode,
+  generatePublicToken,
+} from './tickets';
 
 export type CorporateRole = 'PRIMARY_ADMIN' | 'REQUESTER' | 'LEGACY_SHARED';
 
@@ -449,20 +456,54 @@ export async function createCorporateRide(
   }
 }
 
+export interface GetCompanyRidesOptions {
+  page?: number;
+  pageSize?: number;
+  status?: 'all' | 'active' | 'completed' | 'cancelled';
+  search?: string;
+  dateRange?: { startIso: string; endExclusiveIso: string } | null;
+}
+
+export interface GetCompanyRidesResult {
+  data: CorporateRideDetails[] | null;
+  totalCount: number;
+  unfilteredTotalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  error: string | null;
+}
+
 /**
- * Retrieves all rides for a given company ordered by created_at DESC.
- * Joins driver details and corporate ticket information.
+ * Retrieves paginated & filtered rides for a given root company ordered by created_at DESC.
+ * Joins driver details and corporate ticket metadata via corporate_tickets_requester_v (D-053).
  */
 export async function getCompanyRides(
   rootCompanyId: string,
-  limit: number = 50
-): Promise<{ data: CorporateRideDetails[] | null; error: string | null }> {
+  options: GetCompanyRidesOptions = {}
+): Promise<GetCompanyRidesResult> {
+  const page = Math.max(1, Math.floor(options.page || 1));
+  const pageSize = Math.min(50, Math.max(1, Math.floor(options.pageSize || 20)));
+  const offset = (page - 1) * pageSize;
+
   try {
     const supabase = await createServerClient();
 
-    const { data, error } = await supabase
-      .from('rides')
-      .select(`
+    const rawSearch = typeof options.search === 'string' ? options.search.trim() : '';
+    const safeTerm = rawSearch.replace(/[,()*%\\]/g, ' ').trim();
+    const hasActiveFilters = Boolean(
+      options.dateRange ||
+        (options.status && options.status !== 'all') ||
+        safeTerm !== ''
+    );
+
+    const buildFilteredQuery = (headOnly: boolean) => {
+      let q = supabase
+        .from('rides')
+        .select(
+          headOnly
+            ? 'id'
+            : `
         *,
         driver:drivers (
           id,
@@ -473,34 +514,298 @@ export async function getCompanyRides(
             full_name,
             phone
           )
-        ),
-        corporate_ticket:corporate_tickets (
-          id,
-          ticket_code,
-          amount,
-          status
         )
-      `)
-      .eq('root_company_id_snapshot', rootCompanyId)
+      `,
+          headOnly ? { count: 'exact', head: true } : { count: 'exact' }
+        )
+        .eq('root_company_id_snapshot', rootCompanyId);
+
+      if (options.dateRange) {
+        q = q
+          .gte('created_at', options.dateRange.startIso)
+          .lt('created_at', options.dateRange.endExclusiveIso);
+      }
+
+      if (options.status === 'active') {
+        q = q.in('status', ['pending', 'assigned', 'ontheway']);
+      } else if (options.status === 'completed' || options.status === 'cancelled') {
+        q = q.eq('status', options.status);
+      }
+
+      if (safeTerm !== '') {
+        q = q.or(
+          `ride_code.ilike.%${safeTerm}%,requester_person.ilike.%${safeTerm}%,pickup_address.ilike.%${safeTerm}%,destination_address.ilike.%${safeTerm}%`
+        );
+      }
+
+      return q;
+    };
+
+    const { data, count, error } = await buildFilteredQuery(false)
       .order('created_at', { ascending: false })
-      .limit(limit);
+      .range(offset, offset + pageSize - 1);
+
+    // PostgREST returns PGRST103 when offset >= total rows; handle gracefully as empty out-of-range page
+    if (error && error.code === 'PGRST103') {
+      const [{ count: filteredCount, error: filteredCountErr }, unfilteredRes] = await Promise.all([
+        buildFilteredQuery(true),
+        hasActiveFilters
+          ? supabase
+              .from('rides')
+              .select('id', { count: 'exact', head: true })
+              .eq('root_company_id_snapshot', rootCompanyId)
+          : Promise.resolve({ count: null, error: null }),
+      ]);
+
+      if (filteredCountErr) {
+        return {
+          data: null,
+          totalCount: 0,
+          unfilteredTotalCount: 0,
+          page,
+          pageSize,
+          totalPages: 0,
+          error: filteredCountErr.message,
+        };
+      }
+
+      const safeTotalCount = filteredCount ?? 0;
+      const safeUnfilteredCount = hasActiveFilters
+        ? (unfilteredRes.count ?? safeTotalCount)
+        : safeTotalCount;
+      const totalPages = safeTotalCount === 0 ? 1 : Math.ceil(safeTotalCount / pageSize);
+
+      return {
+        data: [],
+        totalCount: safeTotalCount,
+        unfilteredTotalCount: safeUnfilteredCount,
+        page,
+        pageSize,
+        totalPages,
+        error: null,
+      };
+    }
 
     if (error) {
       console.error('Error fetching company rides:', error);
-      return { data: null, error: error.message };
+      return {
+        data: null,
+        totalCount: 0,
+        unfilteredTotalCount: 0,
+        page,
+        pageSize,
+        totalPages: 0,
+        error: error.message,
+      };
     }
 
-    const enriched = ((data || []) as unknown as CorporateRideDetails[]).map((r) => ({
+    let unfilteredTotalCount = count ?? 0;
+    if (hasActiveFilters) {
+      const { count: allVisibleCount } = await supabase
+        .from('rides')
+        .select('id', { count: 'exact', head: true })
+        .eq('root_company_id_snapshot', rootCompanyId);
+      if (typeof allVisibleCount === 'number') {
+        unfilteredTotalCount = allVisibleCount;
+      }
+    }
+
+    const rows = (data || []) as unknown as CorporateRideDetails[];
+    const rideIds = rows.map((r) => r.id).filter(Boolean);
+
+    const ticketMap = new Map<
+      string,
+      { id: string; ticket_code: string; amount: number; status: string }
+    >();
+    if (rideIds.length > 0) {
+      const { data: corpTickets } = await supabase
+        .from('corporate_tickets_requester_v')
+        .select('id, ride_id, ticket_code, amount, status')
+        .in('ride_id', rideIds);
+
+      if (corpTickets) {
+        for (const t of corpTickets) {
+          if (t.ride_id) {
+            ticketMap.set(t.ride_id, {
+              id: t.id,
+              ticket_code: t.ticket_code,
+              amount: Number(t.amount),
+              status: t.status,
+            });
+          }
+        }
+      }
+    }
+
+    const enriched = rows.map((r) => ({
       ...r,
+      corporate_ticket: ticketMap.get(r.id) || null,
       operational_unit_type:
         r.company_id && r.root_company_id_snapshot && r.company_id === r.root_company_id_snapshot
           ? ('MATRIX' as const)
           : ('BRANCH' as const),
     }));
 
-    return { data: enriched, error: null };
+    const totalCount = count ?? enriched.length;
+    const totalPages = totalCount === 0 ? 1 : Math.ceil(totalCount / pageSize);
+
+    return {
+      data: enriched,
+      totalCount,
+      unfilteredTotalCount: hasActiveFilters ? unfilteredTotalCount : totalCount,
+      page,
+      pageSize,
+      totalPages,
+      error: null,
+    };
   } catch (err: unknown) {
     console.error('Excepción en getCompanyRides:', err);
-    return { data: null, error: (err as Error).message || 'Error al consultar carreras.' };
+    return {
+      data: null,
+      totalCount: 0,
+      unfilteredTotalCount: 0,
+      page,
+      pageSize,
+      totalPages: 0,
+      error: (err as Error).message || 'Error al consultar carreras.',
+    };
+  }
+}
+
+export interface GetCorporateRideDigitalTicketResult {
+  ticket: DigitalTicket | null;
+  notFound: boolean;
+  error: string | null;
+}
+
+const RIDE_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Builds a DigitalTicket for an authorized corporate ride using strictly RLS-accessible data.
+ * Never uses service_role, never queries driver/profile tables, and never exposes settlement_id (D-053).
+ */
+export async function getCorporateRideDigitalTicket(
+  rideId: string,
+  rootCompanyId: string,
+  fallbackCompany?: Pick<Company, 'business_name' | 'trade_name' | 'nit' | 'address'> | null
+): Promise<GetCorporateRideDigitalTicketResult> {
+  const cleanId = typeof rideId === 'string' ? rideId.trim() : '';
+  if (!RIDE_UUID_REGEX.test(cleanId)) {
+    return { ticket: null, notFound: true, error: null };
+  }
+
+  try {
+    const supabase = await createServerClient();
+
+    const { data: ride, error: rideErr } = await supabase
+      .from('rides')
+      .select(
+        `
+        *,
+        customer:customers (
+          id,
+          full_name,
+          phone
+        ),
+        company:companies!rides_company_id_fkey (
+          id,
+          business_name,
+          trade_name,
+          nit,
+          address
+        )
+      `
+      )
+      .eq('id', cleanId)
+      .eq('root_company_id_snapshot', rootCompanyId)
+      .maybeSingle();
+
+    if (rideErr) {
+      console.error('Error fetching corporate ride ticket:', rideErr);
+      return { ticket: null, notFound: false, error: rideErr.message };
+    }
+
+    if (!ride) {
+      return { ticket: null, notFound: true, error: null };
+    }
+
+    // Fetch corporate ticket metadata from requester-safe view (excludes settlement_id per D-053)
+    const { data: corpRecord } = await supabase
+      .from('corporate_tickets_requester_v')
+      .select('id, ride_id, driver_id, amount, ticket_code, status, created_at, updated_at')
+      .eq('ride_id', ride.id)
+      .maybeSingle();
+
+    const token = generatePublicToken(ride.id, ride.ride_code, ride.created_at);
+    const serviceCode = formatServiceCode(ride.ride_code);
+    const corporateTicketCode = formatCorporateTicketCode(ride.ride_code, corpRecord?.ticket_code);
+
+    let settlementStatus: 'COBRADO' | 'PENDIENTE DE LIQUIDACIÓN' | 'LIQUIDADO' | 'CANCELADO' = 'COBRADO';
+    if (ride.status === 'cancelled') {
+      settlementStatus = 'CANCELADO';
+    } else if (ride.payment_method === 'Ticket') {
+      settlementStatus = corpRecord?.status === 'settled' ? 'LIQUIDADO' : 'PENDIENTE DE LIQUIDACIÓN';
+    }
+
+    const companyRel = Array.isArray(ride.company) ? ride.company[0] : ride.company;
+    const customerRel = Array.isArray(ride.customer) ? ride.customer[0] : ride.customer;
+
+    const resolvedCompanyName =
+      ride.requester_company ||
+      companyRel?.trade_name ||
+      companyRel?.business_name ||
+      fallbackCompany?.trade_name ||
+      fallbackCompany?.business_name ||
+      'Cliente Corporativo';
+
+    const ticket: DigitalTicket = {
+      id: ride.id,
+      serviceCode,
+      ticketCode: corporateTicketCode,
+      corporateTicketCode: ride.payment_method === 'Ticket' ? corporateTicketCode : null,
+      rideCode: ride.ride_code,
+      publicToken: token,
+      status: ride.status as RideStatus,
+      settlement_status: settlementStatus,
+      created_at: ride.created_at,
+      requester_person: ride.requester_person || customerRel?.full_name || 'Solicitante Corporativo',
+      requester_company: resolvedCompanyName,
+      company_id: ride.company_id || null,
+      company_business_name: companyRel?.business_name || fallbackCompany?.business_name || null,
+      company_trade_name: companyRel?.trade_name || fallbackCompany?.trade_name || null,
+      company_nit: companyRel?.nit || fallbackCompany?.nit || null,
+      company_address: companyRel?.address || fallbackCompany?.address || null,
+      customer_phone: customerRel?.phone || ride.requester_phone || null,
+      driver_id: ride.driver_id || null,
+      driver_movil: null,
+      driver_name: null,
+      driver_plate: null,
+      pickup_address: ride.pickup_address,
+      destination_address: ride.destination_address,
+      initial_fare: Number(ride.initial_fare || 0),
+      wait_time_minutes: ride.wait_time_minutes || 0,
+      wait_time_cost: Number(ride.wait_time_cost || 0),
+      surcharge_amount: ride.surcharge_amount ? Number(ride.surcharge_amount) : 0,
+      surcharge_reason: ride.surcharge_reason || null,
+      surcharge_status: ride.surcharge_status || null,
+      total_fare: Number(ride.total_fare || 0),
+      payment_method: (ride.payment_method as PaymentMethod | null) || null,
+      observations: ride.observations || null,
+      cargo_description: ride.cargo_description || null,
+      corporate_ticket_id: corpRecord?.id || null,
+      corporate_ticket_status: corpRecord?.status || null,
+      cancelled_at: ride.cancelled_at || null,
+      cancelled_by: ride.cancelled_by || null,
+      cancellation_reason: ride.cancellation_reason || null,
+    };
+
+    return { ticket, notFound: false, error: null };
+  } catch (err: unknown) {
+    console.error('Excepción en getCorporateRideDigitalTicket:', err);
+    return {
+      ticket: null,
+      notFound: false,
+      error: (err as Error).message || 'Error al construir el comprobante digital.',
+    };
   }
 }

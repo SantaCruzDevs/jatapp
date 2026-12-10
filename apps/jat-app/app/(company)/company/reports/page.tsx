@@ -13,7 +13,7 @@ import {
   Clock,
   Sparkles
 } from 'lucide-react';
-import { Company } from '@/types/database.types';
+import { getCorporatePortalContext } from '@/lib/services/corporate-rides';
 
 export default async function CompanyReportsPage() {
   const supabase = await createClient();
@@ -23,17 +23,18 @@ export default async function CompanyReportsPage() {
     redirect('/login');
   }
 
-  // Resolve linked company via company_users using auth.uid()
-  const { data: linkData } = await supabase
-    .from('company_users')
-    .select('company_id, companies:companies!company_users_company_id_fkey(*)')
-    .eq('profile_id', user.id)
-    .eq('is_active', true)
-    .single();
+  // Enforce valid active corporate membership & PRIMARY_ADMIN role (BLOCK 4B-3)
+  const context = await getCorporatePortalContext(user.id);
+  if (!context) {
+    redirect('/login');
+  }
+  if (context.corporateRole !== 'PRIMARY_ADMIN') {
+    redirect('/company/account');
+  }
 
-  const company = (linkData?.companies as unknown) as Company | undefined;
-  const companyDisplayName = company?.trade_name || company?.business_name || 'Cuenta Corporativa';
-  const isReportsEnabled = Boolean(company?.reports_enabled);
+  const { company } = context;
+  const companyDisplayName = company.trade_name || company.business_name || 'Cuenta Corporativa';
+  const isReportsEnabled = Boolean(company.reports_enabled);
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#0F172A]">

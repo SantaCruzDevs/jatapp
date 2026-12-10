@@ -201,7 +201,7 @@ export default function Sidebar({
       label: 'Tickets Corporativos',
       href: '/company/tickets',
       icon: FileText,
-      roles: ['CLIENT_USER'],
+      roles: corporateRole === 'PRIMARY_ADMIN' ? ['CLIENT_USER'] : [],
       exact: true,
     },
     {
@@ -215,7 +215,7 @@ export default function Sidebar({
       label: 'Reportes de Consumo',
       href: '/company/reports',
       icon: BarChart3,
-      roles: companyReportsEnabled ? ['CLIENT_USER'] : [],
+      roles: corporateRole === 'PRIMARY_ADMIN' && companyReportsEnabled ? ['CLIENT_USER'] : [],
       exact: true,
     },
   ];
@@ -330,7 +330,7 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop Sidebar (visible on lg: >= 1024px) */}
-      <aside className="hidden lg:flex lg:w-64 bg-[#0F172A] border-r border-[#1E293B] min-h-screen flex-col justify-between p-4 flex-shrink-0 z-30">
+      <aside className="hidden lg:flex print:hidden lg:w-64 bg-[#0F172A] border-r border-[#1E293B] min-h-screen flex-col justify-between p-4 flex-shrink-0 z-30">
         {renderContent(false)}
       </aside>
 
@@ -347,7 +347,7 @@ export default function Sidebar({
       <aside
         className={`
           fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-[#0F172A] border-r border-[#1E293B]
-          flex flex-col justify-between p-4 shadow-2xl transition-transform duration-300 ease-in-out lg:hidden overflow-y-auto
+          flex flex-col justify-between p-4 shadow-2xl transition-transform duration-300 ease-in-out lg:hidden print:hidden overflow-y-auto
           ${isOpen ? 'translate-x-0' : '-translate-x-full'}
         `}
       >
