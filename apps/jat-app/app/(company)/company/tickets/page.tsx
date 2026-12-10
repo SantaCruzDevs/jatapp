@@ -118,13 +118,13 @@ export default async function CompanyTicketsPage() {
 
           <div className="bg-[#1E293B] border border-[#334155] rounded-2xl p-5 space-y-3">
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-              Seguridad RLS en Tickets
+              Seguridad y Privacidad
             </span>
             <div className="flex items-center gap-3">
               <ShieldCheck className="w-6 h-6 text-emerald-400 flex-shrink-0" />
               <div>
                 <span className="text-sm font-bold text-white block">Aislamiento por Empresa</span>
-                <span className="text-xs text-slate-400">Protección PostgreSQL en <code className="text-emerald-400">corporate_tickets_select_policy</code>.</span>
+                <span className="text-xs text-slate-400">Acceso protegido exclusivamente para su empresa corporativa.</span>
               </div>
             </div>
           </div>

@@ -89,7 +89,7 @@ export default async function CompanyRidesHistoryPage() {
 
           <div className="flex items-center gap-2 text-xs bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-3.5 py-2 rounded-xl font-semibold self-start sm:self-auto flex-shrink-0">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Aislamiento RLS</span>
+            <span>Historial Privado</span>
           </div>
         </div>
 

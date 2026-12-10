@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Users, ArrowLeft, UserCheck, Mail, AlertCircle } from 'lucide-react';
 import { Company } from '@/types/database.types';
 import { getCompanyUsersAndInvitations } from '@/lib/services/company-invitations';
+import { getCorporateRoleLabel } from '@/lib/i18n/corporate-labels';
 import CompanyUsersClient from './CompanyUsersClient';
 
 export default async function CompanyUsersPage() {
@@ -109,7 +110,7 @@ export default async function CompanyUsersPage() {
                 Rol Corporativo
               </span>
               <span className="text-xs font-semibold text-slate-300">
-                Administrador Principal (PRIMARY_ADMIN)
+                {getCorporateRoleLabel('PRIMARY_ADMIN')}
               </span>
             </div>
           </div>

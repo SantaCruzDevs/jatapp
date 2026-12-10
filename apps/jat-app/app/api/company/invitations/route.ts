@@ -49,6 +49,10 @@ export async function POST(request: NextRequest) {
   const invitedEmail = typeof body.invited_email === 'string' ? body.invited_email.trim().toLowerCase() : '';
   const corporateRole = body.corporate_role;
   const rawBranchIds = Array.isArray(body.branch_ids) ? body.branch_ids : [];
+  const invitedFullName =
+    typeof body.invited_full_name === 'string' ? body.invited_full_name.trim() : null;
+  const invitedPhone =
+    typeof body.invited_phone === 'string' ? body.invited_phone.trim() : null;
 
   if (!invitedEmail || !invitedEmail.includes('@')) {
     return NextResponse.json(
@@ -57,9 +61,23 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (invitedFullName && invitedFullName.length > 120) {
+    return NextResponse.json(
+      { error: 'El nombre completo opcional no debe superar 120 caracteres.' },
+      { status: 400 }
+    );
+  }
+
+  if (invitedPhone && invitedPhone.length > 30) {
+    return NextResponse.json(
+      { error: 'El teléfono opcional no debe superar 30 caracteres.' },
+      { status: 400 }
+    );
+  }
+
   if (corporateRole !== 'PRIMARY_ADMIN' && corporateRole !== 'REQUESTER') {
     return NextResponse.json(
-      { error: 'Rol corporativo inválido. Solo se permite PRIMARY_ADMIN o REQUESTER.' },
+      { error: 'Rol corporativo inválido. Solo se permite Administrador principal o Solicitante.' },
       { status: 400 }
     );
   }
@@ -72,6 +90,8 @@ export async function POST(request: NextRequest) {
     invitedEmail,
     corporateRole,
     branchIds,
+    invitedFullName,
+    invitedPhone,
   });
 
   if (result.error || !result.data) {

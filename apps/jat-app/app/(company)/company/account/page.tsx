@@ -19,6 +19,7 @@ import {
   PlusCircle
 } from 'lucide-react';
 import { Company, EffectiveCompanyContractResolution } from '@/types/database.types';
+import { getCorporateRoleLabel, getPlatformRoleLabel } from '@/lib/i18n/corporate-labels';
 
 export default async function CompanyAccountPortalPage() {
   const supabase = await createClient();
@@ -130,7 +131,7 @@ export default async function CompanyAccountPortalPage() {
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="text-lg font-bold text-emerald-400 font-heading">
-              Aislamiento RLS
+              Acceso Privado
             </div>
             <p className="text-[11px] text-slate-400">
               Protección nativa a nivel de motor de base de datos activa.
@@ -208,12 +209,12 @@ export default async function CompanyAccountPortalPage() {
               </div>
               <div>
                 <span className="text-slate-400 block font-medium">Rol de Plataforma:</span>
-                <span className="text-[#FDDE12] font-semibold">Empresa / Cliente (CLIENT_USER)</span>
+                <span className="text-[#FDDE12] font-semibold">{getPlatformRoleLabel('CLIENT_USER')}</span>
               </div>
               <div>
                 <span className="text-slate-400 block font-medium">Rol Empresarial:</span>
                 <span className="text-slate-200 font-semibold">
-                  {isPrimaryAdmin ? 'Administrador Principal (PRIMARY_ADMIN)' : 'Solicitante (REQUESTER)'}
+                  {getCorporateRoleLabel(isPrimaryAdmin ? 'PRIMARY_ADMIN' : 'REQUESTER')}
                 </span>
               </div>
               <div>
