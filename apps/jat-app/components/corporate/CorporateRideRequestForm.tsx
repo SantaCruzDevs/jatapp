@@ -29,12 +29,12 @@ import {
   CompanyContract,
   Customer,
   Profile,
-  Ride,
   PaymentMethod,
   CompanyDestination,
   CompanyFavoriteDriver,
   EffectiveCompanyContractResolution,
 } from '@/types/database.types';
+import type { CorporateRideProjection } from '@/lib/services/corporate-rides';
 
 interface CorporateRideRequestFormProps {
   company: Company;
@@ -46,7 +46,7 @@ interface CorporateRideRequestFormProps {
   destinations?: CompanyDestination[];
   favoriteDrivers?: CompanyFavoriteDriver[];
   favoriteDriversEnabled?: boolean;
-  onSuccess?: (ride: Ride) => void;
+  onSuccess?: (ride: CorporateRideProjection) => void;
 }
 
 interface FormErrors {
@@ -166,7 +166,7 @@ export default function CorporateRideRequestForm({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
-  const [createdRide, setCreatedRide] = useState<Ride | null>(null);
+  const [createdRide, setCreatedRide] = useState<CorporateRideProjection | null>(null);
   const [createdDetails, setCreatedDetails] = useState<{
     fare_status?: string;
     is_contractual?: boolean;
@@ -307,7 +307,7 @@ export default function CorporateRideRequestForm({
         return;
       }
 
-      setCreatedRide(data.ride as Ride);
+      setCreatedRide(data.ride as CorporateRideProjection);
       setCreatedDetails({
         fare_status: data.fare_status,
         is_contractual: data.is_contractual,
@@ -317,7 +317,7 @@ export default function CorporateRideRequestForm({
       setIsSubmitting(false);
 
       if (onSuccess) {
-        onSuccess(data.ride as Ride);
+        onSuccess(data.ride as CorporateRideProjection);
       }
     } catch (err: unknown) {
       setErrorMessage((err as Error).message || 'Error de conexión con el servidor.');

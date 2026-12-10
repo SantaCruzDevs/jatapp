@@ -1,14 +1,36 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-08T18:24:00-04:00`
-- **Hash completo de `HEAD`:** `88b74523a2421ddd8335f5dab0b5e2198a75bb6a`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `88b7452`)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`) + Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`)
+- **Última actualización:** `2026-12-10T01:35:00-04:00`
+- **Hash completo de `HEAD`:** `ec086565e704baa345fa40a41db197e29dddeb1a`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `ec08656`, con corrección local de proyecciones `corporate-rides.ts` pendiente de commit/push)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`) + Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`, `dpl_4Gn5Z2bk2zQbuMTpyvyHYJuH2Pfd` `Ready`)
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
 
 ## 1. Estado Actual Consolidado
+
+> **RESUMEN VIGENTE (`2026-12-10` — BLOCK 4B + QA E2E 4B-4D + Corrección local de proyecciones):**
+> - **HECHOS CONFIRMADOS:**
+>   - `BLOCK 4B` (`4B-1`, `4B-1.1`, `4B-2`, `4B-3`) implementado, migrado en Staging (`20261209000005_block4b_1_rides_history_indexes.sql` aplicada y verificada en `sfasatzcowqwrtgsbagh`) y desplegado en `origin/staging` (`ec086565e704baa345fa40a41db197e29dddeb1a`, Vercel `dpl_4Gn5Z2bk2zQbuMTpyvyHYJuH2Pfd` `Ready`).
+>   - **QA E2E en Chrome Staging (`4B-4D`, solo lectura):**
+>     - `PRIMARY_ADMIN` Baneco (`admin@baneco.bo`): `6 PASS`, `1 NO_DATA` (`/company/rides/[id]/ticket`, sin carreras de Baneco en Staging), sin errores funcionales inesperados.
+>     - `PRIMARY_ADMIN` Farmacorp (`admin@farmacorp.bo`): `7 PASS` (`/company/account`, `/company/rides` con `TK-2612-000001`, `/company/users`, `/company/tickets`, `/company/reports`, `/company/rides/new` sin envío y `/company/rides/e102160b-cbf3-4f5b-981c-4e725e80ec80/ticket` + `@media print`), aislamiento multitenant confirmado.
+>     - `REQUESTER` Farmacorp (`solifarma1@farmacorp.bo`): `8 PASS` (menú limitado a `Mi Cuenta`, `Solicitar Carrera`, `Historial de Carreras`; `/company/rides` `Todas (0)` aislado sin `TK-2612-000001`; redirección servidor de `/company/users`, `/company/tickets`, `/company/reports` → `/company/account`; HTTP `404` en `/company/rides/e102160b-cbf3-4f5b-981c-4e725e80ec80/ticket`).
+>   - **Hallazgo y corrección local (`Corporate Ride Projections`):**
+>     - Durante el QA de `admin@farmacorp.bo` se detectó que `GET /api/company/rides` devolvía `settlement_id: null` e `is_settled: false` por usar `select('*')` sobre `public.rides`.
+>     - Se reemplazó `select('*')` por `CORPORATE_RIDE_SELECT` (`27` columnas explícitas) y `CorporateRideProjection` en `getCompanyRides()`, `getCorporateRideDigitalTicket()` y `createCorporateRide()` (`apps/jat-app/lib/services/corporate-rides.ts` y `apps/jat-app/components/corporate/CorporateRideRequestForm.tsx`), excluyendo `settlement_id`, `is_settled`, `fare_confirmed_by`, `fare_confirmed_at`, `effective_tax_mode`, `created_by` y `cancelled_by` (pendiente de commit, push y re-verificación en Vercel Preview).
+> - **EVIDENCIA LOCAL POST-CORRECCIÓN:**
+>   - `test_block4b_1_rides_filters_and_isolation.mjs`: `PASS` (incluye verificación PG17 de proyección JSON sin columnas internas).
+>   - `test_block4b_2_corporate_ride_ticket.mjs`: `PASS`.
+>   - `test_block4b_3_requester_restrictions.mjs`: `PASS`.
+>   - `pnpm exec tsc --noEmit` (`0` errores), `pnpm lint` (`0` errores, `5` warnings preexistentes), `pnpm build` (`35/35` páginas), `git diff --check` (`PASS`).
+> - **PENDIENTES:**
+>   - Commit y push selectivo de la corrección de proyecciones en `staging` + re-verificación en Vercel Preview (`GET /api/company/rides` sin `settlement_id`/`is_settled`).
+>   - Nota operativa: `apps/jat-app/supabase/.temp/project-ref` continúa apuntando a Producción (`kttrzfwgccsukwkgogox`); prohibido usar `supabase db push`.
+>   - Auditoría independiente del módulo financiero, brechas funcionales en `/company/users` (edición, activación/desactivación, gestión de sucursales), pruebas de escritura QA y promoción a Producción.
+>
+> *(Los puntos numerados abajo conservan íntegramente el registro cronológico histórico de sesiones anteriores).*
 
 1. **Bloque `D-040` / `D-041` + `SEC-INV-01..04` + `DEF-QA-02` (`VERIFIED` en Staging y Vercel Preview):**
    - Migraciones aplicadas en Staging (`sfasatzcowqwrtgsbagh`): `20261202000001`, `20261202000002`, `20261203000001` (`DEF-QA-02`).
@@ -28,9 +50,9 @@
    - **`BLOCK 3.7`:** Integración HTTP **real** local (Next.js + GoTrue `v2.197.0` + PostgREST `v12.2.3` + PostgreSQL 16): cookies SSR reales, login dual NIT/correo hacia mismo `profile_id`, fallback técnico → correo real conservando `auth.users.id`, `LEGACY_SYNTHETIC`, anti-enumeración, revocación por `token_valid_after`, `is_active = false` y logout GoTrue (`PASS`).
    - **`BLOCK 3.10` (M-01 Local):** Implementada arquitectura híbrida L1 In-Memory + L2 PostgreSQL (`LOGGED` `public.auth_login_rate_limits` + 3 RPCs atómicas en `20261206000001_auth_login_rate_limits.sql` + rollback) con Circuit Breaker local por instancia (`503` ante fallo sostenido L2). Verificado en PostgreSQL 16 real (concurrencia paralela 20x = `10` permitidas / `10` bloqueadas, rollback limpio), `test_block3_10_rate_limiting.mjs` (`PASS`), `test_block3_identity_and_login.mjs` (`13/13 PASS`), `test_block3_cp1_profile_login_aliases.mjs` (`PASS`), `tsc --noEmit` (`PASS`), `npm run lint` (`0` errores) y `npm run build` (`PASS`).
    - **`BLOCK 3.10.1` (Integración HTTP Real M-01):** Validado flujo completo `Next.js dev → POST /api/auth/login → HybridPostgresLoginRateLimiter → PostgREST → PostgreSQL 16` + GoTrue en entorno Docker aislado (`ALL_BLOCK3_10_1_HTTP_INTEGRATION_TESTS: PASS`: flujo normal, límites `ip`/`ip_id`/`id`, backoff progresivo, recuperación tras ventana, limpieza selectiva de `ip_id`, timeout L2 + caída real de PostgREST → `503` + recuperación automática, anti-spoofing `X-Forwarded-For`, rechazo `anon`/`authenticated`, compatibilidad `BLOCK 3`). Prueba adicional de independencia entre dos instancias de `HybridPostgresLoginRateLimiter` (`TWO_INSTANCE_INDEPENDENCE_TEST: PASS`).
-   - **Limitaciones registradas (`BLOCK 3.11`):** La integración HTTP real usó `next dev` (no `next start`, porque `next build` inlina `NEXT_PUBLIC_SUPABASE_URL` de `.env.local`); `next dev` modificó localmente `apps/jat-app/next-env.d.ts` y `apps/jat-app/tsconfig.json` (pendientes de restauración antes de commit). `M-01` está validado localmente, **NO verificado en Staging ni Producción**.
+   - **[HISTÓRICO — SUPERADO por `BLOCK 3.14` / `BLOCK 3.20.2`] Limitaciones registradas (`BLOCK 3.11`):** La integración HTTP real usó `next dev` (no `next start`, porque `next build` inlina `NEXT_PUBLIC_SUPABASE_URL` de `.env.local`); `next dev` modificó localmente `apps/jat-app/next-env.d.ts` y `apps/jat-app/tsconfig.json` (pendientes de restauración antes de commit). `M-01` está validado localmente, **NO verificado en Staging ni Producción**.
    - **`BLOCK 3.14` (Controlled Cleanup & Local Validation — COMPLETADO):** Restaurados únicamente `apps/jat-app/next-env.d.ts` y `apps/jat-app/tsconfig.json` a `HEAD` (`d5ae4aa`), eliminando los artefactos de `next dev` (`./.next/dev/types/*` y `.next/dev/dev/types/**/*.ts`). Validado completamente con `pnpm exec next typegen` (`PASS`, sin re-ensuciar archivos), `pnpm exec tsc --noEmit` (`PASS`), `pnpm run lint` (`0` errores, `5` warnings preexistentes), `test_block3_cp1_profile_login_aliases.mjs` (`PASS`), `test_block3_identity_and_login.mjs` (`13/13 PASS`), `test_block3_10_rate_limiting.mjs` (`PASS`) y `pnpm run build` (`PASS`, `31/31` páginas, `.env.local` verificado con URL activa de Staging y `kttrzfwgccsukwkgogox` bloqueado por `env-guard`).
-   - **Pendientes para `BLOCK 3.15`:** (1) separación en commits limpios (`BLOCK 3–3.10.1`, `CP2D QA tooling`, `AIProjectMemory/`); (2) consulta de solo lectura autorizada en Supabase Staging (`schema_migrations`, `to_regclass`, duplicados NIT) para definir Escenario A vs B antes de aplicar `20261206000001`.
+   - **[HISTÓRICO — SUPERADO por `BLOCK 3.20.2`] Pendientes para `BLOCK 3.15`:** (1) separación en commits limpios (`BLOCK 3–3.10.1`, `CP2D QA tooling`, `AIProjectMemory/`); (2) consulta de solo lectura autorizada en Supabase Staging (`schema_migrations`, `to_regclass`, duplicados NIT) para definir Escenario A vs B antes de aplicar `20261206000001`.
 
 ---
 
@@ -42,7 +64,7 @@
 
 ## 3. Siguiente Etapa Acordada (Implementación / Despliegue Prohibido Hasta Autorización Independiente)
 
-> **IMPORTANTE:** `BLOCK 4A` y `BLOCK 4B` permanecen **sin iniciar**. Ninguna acción sobre Staging o Producción está autorizada sin orden expresa.
+> **NOTA HISTÓRICA (sección de `BLOCK 3.10` / `3.10.1`):** La mención original abajo de que `BLOCK 4A` estaba "sin iniciar" refleja el estado previo a la sesión de `BLOCK 4A`. **`BLOCK 4A-1` ya fue aplicada en Staging (`20261209000001`), `BLOCK 4A-2` cuenta con diseño `V20`, y `LAB-01` quedó cerrado formalmente en `LAB-01.27` (`APROBADO CON OBSERVACIONES`; ver sección final); `BLOCK 4B` permanece sin iniciar.** *(Historial preservado).*
 
 1. **M-01 (`BLOCK 3.10` / `3.10.1`) validado localmente; pendiente validación controlada en Staging** tras autorización expresa para aplicar migraciones (`20261125000001..03`, `20261206000001`) y desplegar en rama `staging` / Vercel Preview.
 2. **Preparar validación controlada en Staging**, con autorización independiente (considerando las 3 empresas con >1 `company_users` detectadas en `BLOCK3_PRECHECK` que devolverán `409 CONFLICT` hasta conciliación).
@@ -219,7 +241,7 @@
 
 ---
 
-## BLOCK 3.20.2 + BLOCK 4A — ARCHITECTURE AUDIT & IMPLEMENTATION PLAN
+## [HISTÓRICO] BLOCK 3.20.2 + BLOCK 4A — ARCHITECTURE AUDIT & IMPLEMENTATION PLAN *(Superado por `BLOCK 4A-1` y `BLOCK 4A-2 V20`, preservado como historial)*
 
 - **BLOCK 3.20.2 (Propuesta técnica auditada, sin implementar):**
   - En `resolveDeterministicCorporateProfile()` (`app/api/admin/companies/[companyId]/credentials/route.ts`), cuando `clientCandidates.length > 1` y la empresa posee `normalizedNit`, consultar `profile_login_aliases` (`alias_type = 'NIT'`, `alias_normalized = normalizedNit`, `is_active = TRUE`, `company_id = companyId`) intersectado con `clientCandidates` activos (`profiles.is_active !== false`). Si hay exactamente `1` coincidencia verificada, resolver exclusivamente ese perfil administrativo; si hay `0` o `>1` coincidencias, conservar `409` (`D-035`). Diseñada matriz de `10` casos unitarios locales sin datos remotos.
@@ -231,16 +253,69 @@
 
 ---
 
-## BLOCK 3.20.2 — IMPLEMENTACIÓN LOCAL CONTROLADA (COMPLETADA)
+## BLOCK 3.20.2 — CIERRE DEFINITIVO Y PREPARACIÓN `BLOCK 4A`
 
-- **Cambio implementado (`apps/jat-app/lib/services/corporate-identity.ts` y `apps/jat-app/app/api/admin/companies/[companyId]/credentials/route.ts`):**
-  - `resolveDeterministicCorporateProfile()` mantiene el comportamiento para `0` o `1` `CLIENT_USER`.
-  - Con múltiples `CLIENT_USER`, exige `normalizedNit` válido, consulta `profile_login_aliases` (`alias_type = 'NIT'`, `alias_normalized = normalizedNit`, `company_id = companyId`, `is_active = true`), intersecta con perfiles `CLIENT_USER` activos (`is_active !== false`) de esa empresa y exige exactamente `1` coincidencia (validando `auth.users` y `D-033`/`D-038`). `0` o `>1` coincidencias conservan HTTP `409` (`D-035`); error de consulta falla cerrado (`500`). No modifica ni promueve solicitantes.
-- **Evidencias locales (`B3202_EXITS: t0=0 t1=0 t2=0 t3=0 tsc=0 lint=0 build=0`):**
-  - `scripts/test_block3_20_2_credentials_resolution.mjs`: **PASS (`10/10` escenarios)** (incluyendo Farmacorp con 2 solicitantes, duplicados, sin alias, admin/alias desactivados, NIT/empresa distinta, sin NIT, `LEGACY_SYNTHETIC` y fallo cerrado en error BD).
-  - `test_block3_cp1_profile_login_aliases.mjs` (`PASS`), `test_block3_identity_and_login.mjs` (`13/13 PASS`), `test_block3_10_rate_limiting.mjs` (`PASS`), `tsc --noEmit` (`0`), `eslint` (`0` errores, `5` warnings preexistentes), `next build` (`0`, `31/31` páginas).
-- **Diseño actualizado propuesto para `BLOCK 4A` *(PROPUESTA PENDIENTE DE APROBACIÓN, NO IMPLEMENTADA)*:**
-  - Un `PRIMARY_ADMIN` por matriz, administración consolidada de solicitantes, asignación de cada `REQUESTER` a 1 o varias sucursales, credenciales independientes por `REQUESTER`, protección del último `PRIMARY_ADMIN` (`D-028`), desactivación lógica preservando historial, invitaciones transaccionales con `token_hash` (TTL 72h, `D-037`), **tabla relacional `company_invitation_branches` en evaluación en lugar de arrays de sucursales**, y aislamiento RLS obligatorio en `rides` y `corporate_tickets` (`D-039`) antes de abrir UI.
-- **Decisiones pendientes y próximos pasos:**
-  1. Autorizar commit y push de `BLOCK 3.20.2` (y actualización de `NEXT_SESSION.md`) a `origin/staging` para verificar Farmacorp en Vercel Preview.
-  2. Aprobar formalmente el modelo relacional (`company_invitation_branches` + DDL) para iniciar `BLOCK 4A`.
+- **Estado `BLOCK 3.20.2` (CERRADO):**
+  - **Commit y push (`origin/staging`):** `b69c775e46831dbe71179718a9e4b54851ed14d8` (`fix(corporate): resolve company credentials by unique NIT alias`), incluyendo exclusivamente `corporate-identity.ts`, `credentials/route.ts`, `test_block3_20_2_credentials_resolution.mjs` y `NEXT_SESSION.md` (`AGENTS.md` y `CLAUDE.md` preservados sin incluir).
+  - **Validación local (`PASS`):** `4` suites de `BLOCK 3` (`test_block3_20_2_credentials_resolution.mjs` `10/10`, `cp1`, `identity_and_login` `13/13`, `rate_limiting`), `tsc` (`0`), `eslint` (`0` errores, `5` warnings), `next build` (`31/31`), auditoría pre-commit `APTO PARA COMMIT`.
+  - **Validación en Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`, commit `b69c775`):**
+    - **Farmacorp (`PASS`):** `1` admin + `2` solicitantes; identifica admin vía NIT, muestra `admin@farmacorp.bo`, cuenta activa, sin `409`; integridad READ-ONLY de las 3 cuentas confirmada en Staging.
+    - **Bellcos (`PASS`):** `1` admin + `2` solicitantes; identifica admin vía NIT, muestra `admin@bellcos.bo`, cuenta activa, sin `409` *(integridad de cuentas de Bellcos en BD no auditada por separado)*.
+  - **Evidencia consolidada:** ver [CORPORATE_CREDENTIALS_RESOLUTION_QA.md](file:///d:/Antigravity%20Projects/workspace/JATapp/AIProjectMemory/CORPORATE_CREDENTIALS_RESOLUTION_QA.md).
+  - **Prueba negativa pendiente:** validar en Staging/Vercel Preview un caso de múltiples `CLIENT_USER` **sin** alias `NIT` único verificando `409 MULTIPLE_CORPORATE_ACCOUNTS_CONFLICT`.
+- **Siguiente trabajo (Estado vigente: `BLOCK 4A-1` APLICADA EN STAGING; `BLOCK 4A-2` `V20` + `LAB-01` CERRADO FORMALMENTE EN `LAB-01.27`):**
+  - **BLOCK 4A-1:** Migración `20261209000001_block4a_corporate_memberships_and_invitations.sql` (SHA-256 `47E1E2232242F3BC7280BC5D9B4D8E54C266F921CBC61C86F0CF6661E0EA75C7`) aplicada y verificada en Supabase Staging (`sfasatzcowqwrtgsbagh`) sin backfill (`10` membresías históricas con `is_active IS NULL`, `uq_company_users_one_active_per_profile` diferido). Producción (`kttrzfwgccsukwkgogox`) intacta.
+  - **BLOCK 4A-2 (Auditoría + Diseño V20 — CIERRE DOCUMENTAL DEFINITIVO PROPUESTO):** Auditoría integral de aislamiento y seguridad completada (dictamen actual de Staging: `NO APTO — REQUIERE REDISEÑO DE SEGURIDAD` hasta corregir `rides_select_policy`, `getCompanyRides()`, `createCorporateRide()`, `sync_offline_ride_atomic`, tablas financieras `*_client_select_policy`, `/api/companies/send-*-email`, `layout.tsx`, `/auth/callback` y RPCs). Documentadas decisiones aprobadas **`D-051`**, **`D-052`** y **`D-053`** en `DECISIONS.md`, y consolidado el diseño V20 en [BLOCK4A_SECURITY_DESIGN_V20.md](file:///d:/Antigravity%20Projects/workspace/JATapp/AIProjectMemory/BLOCK4A_SECURITY_DESIGN_V20.md) (cierre `H-62`–`H-66`: flujo definitivo de idempotencia sin mutación previa + unicidad física ante `offline_id` concurrentes, eliminación de `last_local_seq` en `ride_offline_origins`, trigger `SET search_path = pg_catalog` con verificación de `CREATE=false` en Staging, aclaración `57014`, y pruebas `OFF-96`..`OFF-105`).
+  - **BLOCK 4A-2 (`LAB-01` CERRADO EN `LAB-01.27` + CIERRE DOCUMENTAL `LAB-02-DOC-UPDATE-02`):**
+    - *Cierre documental `LAB-02-DOC-UPDATE-02`:* Resueltos **`H-28-01`** (reconciliación de evidencia en `CHK-A-01` y `CHK-A-02` sin hash circular), **`H-28-02`** (criterios de salida precisados con Reglas `1`–`6` en `BLOCK4A_LAB02_READINESS_CHECKLIST.md` §G preservando `PASS`/`FAIL`/`INCONCLUSIVE`) y **`H-28-03`** (verificación criptográfica independiente `Get-FileHash` post-edición de los `4` documentos vigentes en el informe de auditoría). `BLOCK4A_LAB_PLAN.md` y `BLOCK4A_LAB_TEST_MATRIX.md` preservados sin cambios en esta fase; `V1`–`V10` intactos; `0` operaciones Docker/PostgreSQL/SQL y `0` pruebas ejecutadas; **`LAB-02` continúa `NO AUTORIZADO`**.
+    - *Incorporación oficial `ENV01` (`LAB-02-DOC-UPDATE-01` sobre `LAB-02-READINESS-01`..`04`):* Incorporado diseño aprobado `A`/`B`/`C1`/`C2` (`10/10/5/5` muestras) en `BLOCK4A_LAB_PLAN.md` §1.3.2.C, `BLOCK4A_LAB_TEST_MATRIX.md` §3.5.1, `BLOCK4A_LAB02_READINESS_CHECKLIST.md` y `NEXT_SESSION.md`, incluyendo recuperación uniforme **`recoveryMeanCpuPct <= min(initialRunBaselineCpuPct + 5, 20)`**, `workerOpsPerSec` solo informativo, `os.cpus()` + `process.hrtime.bigint()` y `WARNING`/`INCONCLUSIVE` para scheduler jitter.
+    - *Trazabilidad de decisiones y controles:* **`H25-02`** resuelto documentalmente; **`H26-01`** verificado en `LAB-02-READINESS-01` (`CHK-A-03` `VERIFICADO`); **`CHK-D-03`** `VERIFICADO` documentalmente; **`CHK-D-04`** especificado documentalmente y `PENDIENTE` de ejecución real en `LAB-02` (`5` `VERIFICADO`, `32` `PENDIENTE`, `0` `BLOQUEADO`, `0` `NO APLICA`). Pendientes de validación empírica en `LAB-02`: `O-01`, umbrales provisionales `5000`/`60000 ms`, bandas `A`/`B`/`C1`/`C2` y tolerancia `[target-50, target+500] ms` en `C2`. Snapshots `V1`–`V10` intactos.
+    - *Dictamen de cierre `LAB-01`:* La auditoría independiente de `LAB-01.26` concluyó **`APROBADO CON OBSERVACIONES`**, quedando **`LAB-01` cerrado formalmente** (`LAB-01.27`) con **`0` pruebas ejecutadas**, **`0` operaciones Docker/PostgreSQL/SQL**, **`0` accesos a Supabase remoto/Vercel**, y trazabilidad completa de snapshots `v1`–`v10` intactos.
+    - *Checklist de preejecución `LAB-02`:* Creado [BLOCK4A_LAB02_READINESS_CHECKLIST.md](file:///d:/Antigravity%20Projects/workspace/JATapp/AIProjectMemory/BLOCK4A_LAB02_READINESS_CHECKLIST.md) (`37` controles en bloques `A`–`F`, todos `PENDIENTE`, más criterios objetivos de salida `G`).
+    - *Tratamiento de observaciones heredadas a `LAB-02` (sin reabrir `LAB-01`):* **`H25-01`** resuelto (`SQL_PURE` vs `ENVIRONMENT_REAL` vs `LOGIC_DETERMINISTIC`); **`H25-02` (parcial)** -> convertir perfiles `A`/`B`/`C` de `ENV01` en condiciones cuantificables (`CHK-D-03`, `CHK-D-04`) antes de ejecutar `ENV01`; **`H26-01`** -> verificación criptográfica independiente de `V10` (`CHK-A-03`) antes de iniciar `LAB-02`; **`H26-02`** -> discrepancia menor de timestamp aclarada; **`O-01`** -> verificación empírica en `LAB-02` (`CHK-C-01..07`, `CHK-E-01..07`).
+    - *Guía de retoma directa para `LAB-02` (cuando sea autorizado expresamente):* (1) Revisar y aprobar [BLOCK4A_LAB02_READINESS_CHECKLIST.md](file:///d:/Antigravity%20Projects/workspace/JATapp/AIProjectMemory/BLOCK4A_LAB02_READINESS_CHECKLIST.md) (incluyendo acuerdo cuantificable de cargas `A`/`B`/`C` y verificación `V10`); (2) ejecutar `LAB-02` estrictamente en PG17 aislado (`127.0.0.1:55432`, `jatapp_b4a2_lab`, `lab_runner` `NOINHERIT`, `0` archivos `.env*`); (3) cubrir `H-32`..`H-35`, `SEC-01`..`SEC-25`, `OFF-01`..`OFF-115` y `LAB-SEC-BOOT-01`..`06` (`N01`–`N15`, `*-BOUNDARY-*`, `P01`–`P06`, `ENV01` `30` muestras).
+    - *Auditorías independientes previas:* `LAB-01.6` **APROBADO CON OBSERVACIONES** (`O-01`, `O-02`; `O-03` cerrada para `SEC-25.8`/`SEC-25.9`); `LAB-01.17` (`v2`), `LAB-01.18` (`v3`), `LAB-01.19` (`v4`); `LAB-01.20` (`v5`, `NO APROBADO`: `H-20-01`–`H-20-04`); `LAB-01.21` (`v6`); **`LAB-01.22` completada documentalmente** incorporando `H-21-01` a `LAB-SEC-BOOT-06`, pero su auditoría independiente emitió dictamen **`NO APROBADO`** detectando **`H-22-01`** (estado documental desactualizado entre `BLOCK4A_LAB_PLAN.md` y `NEXT_SESSION.md`) y **`H-22-02`** (semántica formal de validación de `createdAt`).
+    - *Consolidación documental previa (`LAB-01.26` — `v10`):*
+      - **Snapshots `v10` previos a edición (`BinaryEq=True`):** `BLOCK4A_LAB_PLAN_v10.md` (`60360` bytes, SHA-256 `F1EE4E7168467CA84E22AF3EEE03FFA7F57D70797DCC9A9D9EAEA0E068DF74B9`), `BLOCK4A_LAB_TEST_MATRIX_v10.md` (`76425` bytes, SHA-256 `C24A3939B7CA65431898F8DB49433EC78E237E6A8F04F136F824C01BE233473A`), `NEXT_SESSION_v10.md` (`40350` bytes, SHA-256 `1CAE58F1D81BB56702584EA9915BEEE5B3CEE9A55AFFC0DD8D12B3712B40E132`).
+      - **Estado de `H-24` (`LAB-01.25`):** `H-24-01`..`H-24-04` resueltos documentalmente; auditoría independiente detectó `H-25-01` y `H-25-02`.
+      - **Estado de `H-25` (`LAB-01.26`):** **`H-25-01`** resuelto (separación explícita `SQL_PURE` vs `ENVIRONMENT_REAL` y subcasos `LOGIC_DETERMINISTIC` en `PLAN` §5 y `MATRIX`); **`H-25-02`** resuelto (protocolo `ENV01` con grupos `A`/`B`/`C` de `10` muestras c/u, independencia total, captura única de `nowMs = Date.now()` por evaluación, `13` campos y umbrales `5000`/`60000` ms provisionales); criterios objetivos de cierre en `PLAN` §6.
+    - *Corrección documental previa (`LAB-01.25` — `v9`):*
+      - **Snapshots `v9` previos a edición (`BinaryEq=True`, `2026-12-08T23:32:49-04:00`):** `BLOCK4A_LAB_PLAN_v9.md` (`57837` bytes, SHA-256 `53BEB51C12183D244663838137DB56B142AF41328367F81F180C980EACA29CF5`), `BLOCK4A_LAB_TEST_MATRIX_v9.md` (`72900` bytes, SHA-256 `B9F27601CA770E611827D86BAB6807B6A27D9C397B0BA974185AE2949BD6232D`), `NEXT_SESSION_v9.md` (`39179` bytes, SHA-256 `8F794A4916DB4E25EBCC7D2D316190E4DB44816A28CE8F87D0F9C2935A614337`).
+      - **Documentos modificados:** `AIProjectMemory/BLOCK4A_LAB_PLAN.md`, `AIProjectMemory/BLOCK4A_LAB_TEST_MATRIX.md`, `AIProjectMemory/NEXT_SESSION.md`.
+      - **Hallazgos resueltos documentalmente:** **`H-24-01`** (límites exactos en ms sin redondeo y 4 casos `CLOCK-BOUNDARY-01/02`, `DIR-BOUNDARY-01/02` en `PLAN` y `MATRIX`); **`H-24-02`** (contrato de reloj determinista `nowMs` en pruebas lógicas vs reloj real en `ENV01`, con fixtures explícitos en `MATRIX`); **`H-24-03`** (protocolo reproducible `ENV01` de `30` muestras, 13 campos, 7 criterios de aceptación y estados `PASS`/`FAIL`/`INCONCLUSIVE` en `PLAN` y `MATRIX`); **`H-24-04`** (eliminación de referencias obsoletas a "6 criterios" / `H-22-02` en la especificación vigente de `PLAN` y `MATRIX`).
+    - *Corrección documental previa (`LAB-01.24` — `v8`, auditada con hallazgos `H-24-01`..`H-24-04`):*
+      - **Snapshots `v8` previos a edición (`BinaryEq=True`):** `BLOCK4A_LAB_PLAN_v8.md` (`55564` bytes, SHA-256 `7D9150A5DD482E524CBE510CE7B1777B736F968C83D60E20383F3A97629403C0`), `BLOCK4A_LAB_TEST_MATRIX_v8.md` (`66030` bytes, SHA-256 `226F22012DE06E94BA258B5908AF1428D829FCBD2AD848259177F051F76315BF`), `NEXT_SESSION_v8.md` (`38164` bytes, SHA-256 `0F5A28C019A43949CBF01C99B6C3B2A6F8FBDB662CD2911962066C2B7F5BF322`).
+      - **Documentos modificados:** `AIProjectMemory/BLOCK4A_LAB_PLAN.md`, `AIProjectMemory/BLOCK4A_LAB_TEST_MATRIX.md`, `AIProjectMemory/NEXT_SESSION.md`.
+      - **Correcciones:** **`H-23-01`** (separación entre política documental provisional `5000`/`60000` ms, validación empírica futura en `LAB-02` `ENV01` y criterio de aceptación); **`H-23-02`** (submatriz `3.5.1` de `LAB-SEC-BOOT-06` con `N01`–`N15`, `P01`–`P06` y `ENV01` conservando los 11 escenarios previos y especificando gramática ISO-8601); **`H-23-03`** (secuencia estricta de 9 pasos de bootstrap y semántica explícita de `createdAt` vs `birthtimeMs`).
+    - *Corrección documental previa (`LAB-01.23` — revisada con observaciones `H-23-01`, `H-23-02`, `H-23-03`):* Snapshots `v7` exactos creados previos a edición; **`H-22-01`** (reconciliación del estado de `LAB-01.22` y `LAB-01.23` entre `BLOCK4A_LAB_PLAN.md` y `NEXT_SESSION.md`); **`H-22-02`** (especificación formal de `createdAt` en `BLOCK4A_LAB_PLAN.md`: `string` ISO-8601 estricto con zona horaria `Z` o `[+-]HH:MM`, calendario real sin rollover, rechazo de futuro `> +5 s`, relación temporal `<= 60 s` respecto a `birthtimeMs` del directorio sin asumir precisión inexistente, y aborto preservando evidencia ante cualquier discrepancia; actualizada `LAB-SEC-BOOT-06` en `BLOCK4A_LAB_TEST_MATRIX.md` conservando los 11 escenarios).
+    - *Estado de observaciones:* `O-01` sigue **PENDIENTE DE APROBACIÓN INDEPENDIENTE Y VERIFICACIÓN EMPÍRICA EN `LAB-02`**; `O-02` reconciliada documentalmente; `O-03` cerrada (`SEC-25.8`/`SEC-25.9`). Cobertura: `H-32`..`H-35`, `SEC-01`..`SEC-25` (`SEC-25.1`..`SEC-25.10` con `SEC-25.7A/B/C`), `OFF-01`..`OFF-115` y `LAB-SEC-BOOT-01`..`06`; **`0` pruebas ejecutadas**.
+  - **Próximo paso:** Revisión del informe `LAB-02-DOC-UPDATE-02` y autorización humana expresa para iniciar **`LAB-02`** usando [BLOCK4A_LAB02_READINESS_CHECKLIST.md](file:///d:/Antigravity%20Projects/workspace/JATapp/AIProjectMemory/BLOCK4A_LAB02_READINESS_CHECKLIST.md) (`LAB-02` actualmente **`NO AUTORIZADO`**; `O-01` **`PENDIENTE`**), junto con la resolución manual pendiente de los `3` casos `D-052` en Staging.
+
+---
+
+## BLOCK 4A-2 / 4A-3 / D-052 / 4A-5 — CIERRE EN STAGING Y PRÓXIMA SESIÓN PROPUESTA (`2026-12-09`)
+
+### 1. Estado Final Confirmado
+- **Repositorio y despliegue:** rama `staging` @ `e358bc324f6d4ee2a290c8dba60bd2ed6254077a` (`e358bc3`), Vercel Preview `dpl_HCGAZp34pEf8tufDGXq3AKvSHWjx` (`Ready`), URL `https://jatapp-git-staging-daniel-murichis-projects.vercel.app`.
+- **Migraciones aplicadas en Staging (`sfasatzcowqwrtgsbagh`):**
+  1. `20261209000001_block4a_corporate_memberships_and_invitations.sql`
+  2. `20261209000002_block4a_corporate_isolation_and_offline_v20.sql`
+  3. `20261209000003_block4a_3_company_invitations_lifecycle.sql`
+  4. `20261209000004_block4a_5_corporate_portal_hardening.sql`
+- **Reconciliación `D-052` en Staging:** ejecutada con éxito (`3` empresas: Baneco, Bellcos, Farmacorp; `8` membresías: `3` `PRIMARY_ADMIN`, `5` `REQUESTER`; `8` clientes corporativos; `1` carrera Farmacorp con snapshot tras backfill administrativo autorizado; `0` asignaciones artificiales de matriz; `2` perfiles QA desactivados preservando `user_lifecycle_audit_log` idéntico).
+- **Hallazgos QA corregidos en `BLOCK 4A-5`:**
+  1. `/company/users` mostraba `0` miembros por falta de `GRANT SELECT` en `company_invitations` + RLS restrictiva + ocultamiento `|| []` → resuelto con RPC `SECURITY DEFINER` sin parámetros `get_company_users_and_invitations_atomic()` y banner explícito de error en `users/page.tsx`.
+  2. Separación clara en UI entre `profiles.role` (`CLIENT_USER`) y `company_users.corporate_role` (`PRIMARY_ADMIN`/`REQUESTER`), ocultando `Usuarios & Solicitantes` en `Sidebar.tsx` para `REQUESTER` (manteniendo validación en servidor).
+  3. React `#418` en `/company/rides` → corregido fijando `timeZone: 'America/La_Paz'` en `CompanyRidesList.tsx`.
+  4. `HEAD /rest/v1/` `401` cada `15s` → corregido en `lib/offline/status.ts` usando `GET /auth/v1/health` (`200 OK`, sin aceptar `401` como conectividad normal).
+- **Seguridad:** Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` **NO TOCADOS**. No se crearon carreras ni invitaciones de prueba ni se modificaron registros financieros durante el QA en Chrome.
+
+### 2. Secuencia Propuesta para la Próxima Sesión
+1. **Paso 1 — Cierre QA Visual BLOCK 4A en Staging (`COMPLETADO`):**
+   - `ADMIN` Farmacorp (`PASS`), `REQUESTER` Farmacorp (`6/6 PASS`) y `PRIMARY_ADMIN` Baneco (`6/6 PASS`). Validados aislamiento entre empresas, aislamiento por solicitante y bloqueo server-side de `/company/users`.
+2. **Paso 2 (SIGUIENTE FASE INMEDIATA) — Auditoría independiente del módulo financiero (solo lectura inicial):**
+   - Alcance: tickets corporativos, balance de empresas, cuentas por cobrar, liquidaciones de motoqueros, distribución 80/20, efectivo/QR, integridad de eventos financieros, conciliación y trazabilidad.
+   - Entregable: qué existe realmente, qué es parcial, qué falta, qué funciona en Staging, evidencia y riesgos (sin implementar cambios todavía).
+3. **Paso 3 — Brechas y Requisitos Corporativos Pendientes (sin implementar todavía):**
+   - *Administración de solicitantes (`/company/users`):* editar datos, activar/desactivar solicitantes, asignar/retirar sucursales a solicitantes existentes y consultar asignaciones actuales (solo `PRIMARY_ADMIN` de matriz, sucursales de la misma matriz, sin sucursales ficticias, sin borrar historial, sin relajar RLS).
+   - *Portal `REQUESTER`:* solicitar carreras, historial propio con filtros (día específico, mes específico, mes actual, semestre, año, rango de fechas), acción `"Ver ticket"` al final de la fila de carrera cuando exista comprobante (sin módulo independiente de tickets para `REQUESTER`), y reserva de administración corporativa/financiera a `PRIMARY_ADMIN`.

@@ -63,8 +63,45 @@ export interface FavoriteAssignmentResult {
   error?: string;
 }
 
+export const CORPORATE_RIDE_PUBLIC_COLUMNS = [
+  'id',
+  'ride_code',
+  'company_id',
+  'root_company_id_snapshot',
+  'customer_id',
+  'driver_id',
+  'requester_company',
+  'requester_person',
+  'pickup_address',
+  'destination_address',
+  'cargo_description',
+  'observations',
+  'status',
+  'priority',
+  'fare_status',
+  'initial_fare',
+  'wait_time_minutes',
+  'wait_time_cost',
+  'surcharge_amount',
+  'surcharge_reason',
+  'surcharge_status',
+  'total_fare',
+  'payment_method',
+  'cancelled_at',
+  'cancellation_reason',
+  'created_at',
+  'updated_at',
+] as const;
+
+export const CORPORATE_RIDE_SELECT =
+  'id, ride_code, company_id, root_company_id_snapshot, customer_id, driver_id, requester_company, requester_person, pickup_address, destination_address, cargo_description, observations, status, priority, fare_status, initial_fare, wait_time_minutes, wait_time_cost, surcharge_amount, surcharge_reason, surcharge_status, total_fare, payment_method, cancelled_at, cancellation_reason, created_at, updated_at' as const;
+
+export type CorporateRideProjection = Omit<Ride, 'created_by' | 'cancelled_by'> & {
+  root_company_id_snapshot?: string | null;
+};
+
 export interface CreateCorporateRideResult {
-  ride: Ride | null;
+  ride: CorporateRideProjection | null;
   error: string | null;
   fare_status?: 'confirmed' | 'pending_confirmation';
   is_contractual?: boolean;
@@ -72,7 +109,7 @@ export interface CreateCorporateRideResult {
   favorite_assignment?: FavoriteAssignmentResult | null;
 }
 
-export interface CorporateRideDetails extends Ride {
+export interface CorporateRideDetails extends CorporateRideProjection {
   root_company_id_snapshot?: string | null;
   operational_unit_type?: 'MATRIX' | 'BRANCH';
   driver?: {
@@ -395,10 +432,10 @@ export async function createCorporateRide(
       return { ride: null, error: createRpcErr?.message || 'Error al guardar la solicitud de carrera.' };
     }
 
-    // Fetch created ride respecting RLS
+    // Fetch created ride respecting RLS (explicit corporate projection, excluding internal columns)
     const { data: newRide, error: fetchRideErr } = await supabase
       .from('rides')
-      .select('*')
+      .select(CORPORATE_RIDE_SELECT)
       .eq('id', newRideId)
       .single();
 
@@ -409,7 +446,7 @@ export async function createCorporateRide(
 
     // 5. Favorite Driver Assignment Handling
     let favoriteAssignmentResult: FavoriteAssignmentResult | null = null;
-    let finalRide = newRide as Ride;
+    let finalRide = newRide as unknown as CorporateRideProjection;
 
     if (params.preferred_driver_id && favoriteDriversEnabled) {
       const { data: assignData, error: assignErr } = await supabase.rpc(
@@ -432,11 +469,11 @@ export async function createCorporateRide(
         if (assignData.assigned) {
           const { data: updatedRide } = await supabase
             .from('rides')
-            .select('*')
+            .select(CORPORATE_RIDE_SELECT)
             .eq('id', newRide.id)
             .single();
           if (updatedRide) {
-            finalRide = updatedRide as Ride;
+            finalRide = updatedRide as unknown as CorporateRideProjection;
           }
         }
       }
@@ -504,7 +541,7 @@ export async function getCompanyRides(
           headOnly
             ? 'id'
             : `
-        *,
+        ${CORPORATE_RIDE_SELECT},
         driver:drivers (
           id,
           movil_number,
@@ -701,7 +738,7 @@ export async function getCorporateRideDigitalTicket(
       .from('rides')
       .select(
         `
-        *,
+        ${CORPORATE_RIDE_SELECT},
         customer:customers (
           id,
           full_name,
@@ -775,7 +812,7 @@ export async function getCorporateRideDigitalTicket(
       company_trade_name: companyRel?.trade_name || fallbackCompany?.trade_name || null,
       company_nit: companyRel?.nit || fallbackCompany?.nit || null,
       company_address: companyRel?.address || fallbackCompany?.address || null,
-      customer_phone: customerRel?.phone || ride.requester_phone || null,
+      customer_phone: customerRel?.phone || null,
       driver_id: ride.driver_id || null,
       driver_movil: null,
       driver_name: null,
@@ -795,7 +832,7 @@ export async function getCorporateRideDigitalTicket(
       corporate_ticket_id: corpRecord?.id || null,
       corporate_ticket_status: corpRecord?.status || null,
       cancelled_at: ride.cancelled_at || null,
-      cancelled_by: ride.cancelled_by || null,
+      cancelled_by: null,
       cancellation_reason: ride.cancellation_reason || null,
     };
 

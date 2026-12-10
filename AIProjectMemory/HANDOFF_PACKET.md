@@ -2,45 +2,60 @@
 
 > **Advertencia obligatoria:** Ante cualquier contradicción, prevalecen las decisiones aprobadas de `DECISIONS.md` y la evidencia actual del repositorio. Las propuestas no constituyen decisiones aprobadas.
 
-**Fecha de generación:** 2026-11-25  
-**Rama / Anclaje Git:** `main` @ `da00f1dabdb0010a1de71089b7be3222d44d534e` (`0` staged; working tree limpio salvo `apps/jat-app/scripts/etapa1_results.json` preservado).
+- **Fecha de generación:** 2026-12-10
+- **Rama / Anclaje Git:** `staging` @ `ec086565e704baa345fa40a41db197e29dddeb1a`
+- **Último commit:** `ec08656` (`feat(company): complete corporate portal block 4B`) + corrección local pendiente de commit (`CorporateRideProjection` / `CORPORATE_RIDE_SELECT`)
+- **Estado de ambientes:** **Staging** migrado hasta `20261209000005` y desplegado (`Preview` `Ready` en `ec08656`); **Producción** y `apps/jat-demo` **NO TOCADOS / INTACTOS**.
 
 ---
 
-## 1. Identidad y Arquitectura Esencial
-**JATapp** (`apps/jat-app`) es la plataforma logística, operativa y financiera de **MotoJAT** (Next.js 16, React 19, TypeScript, Tailwind CSS; backend Supabase PostgreSQL 16/17 con RLS y RPCs `SECURITY DEFINER` atómicas).
-- **Aislamiento (`ENV-GUARD`):** Validación fail-closed impide conexiones locales o de preview hacia Producción (`D-029`).
-- **Roles (6):** `SUPERADMIN`, `ADMIN`, `SUPERVISOR`, `OPERATOR`, `DRIVER`, `CLIENT_USER`.
-- **Prototipo legado (`apps/jat-demo`):** Congelado e intacto (`D-030`).
+## 1. Objetivo Alcanzado (`BLOCK 4B` + `QA E2E 4B-4D` + Corrección de proyecciones)
+
+Se completó la evolución funcional del portal corporativo (`BLOCK 4B-1`, `4B-1.1`, `4B-2`, `4B-3`), su migración y validación E2E en Staging (`4B-4D`), y la corrección local del hallazgo de proyección amplia en `rides`:
+
+1. **Filtros temporales `America/La_Paz` y paginación real (`BLOCK 4B-1` / `4B-1.1`):**
+   - Helper puro `resolveLaPazDateRange()` para intervalos semiabiertos UTC-4 (`day`, `month`, `current_month`, `semester`, `year`, `range`, `all`).
+   - `getCompanyRides()` y `GET /api/company/rides` con paginación `.range(...)`, `unfilteredTotalCount` para mantener el contador real de la pestaña «Todas», manejo controlado de `PGRST103` y consulta separada a `corporate_tickets_requester_v` (sin `settlement_id`).
+   - Migración `20261209000005_block4b_1_rides_history_indexes.sql` (+ rollback) aplicada y verificada en Staging.
+2. **Comprobante digital desde el historial (`BLOCK 4B-2`, Opción A):**
+   - Ruta `/company/rides/[id]/ticket` con `getCorporateRideDigitalTicket()`, botón `Ver ticket` para `Efectivo`, `QR` y `Ticket`, reglas Opción A para conductor sin ampliar RLS ni consultar `drivers`/`profiles`/`system_settings`, impresión limpia (`print:hidden` en `Sidebar`, `Topbar` y barra de acciones) y respuesta `404` ante IDs inválidos o no autorizados.
+3. **Restricciones del portal `REQUESTER` (`BLOCK 4B-3`):**
+   - Ocultamiento en `Sidebar` y `/company/account` de `Usuarios & Solicitantes`, `Tickets Corporativos` y `Reportes de Consumo` para `REQUESTER`, más guardas del lado servidor en `/company/users`, `/company/tickets` y `/company/reports` (redirección a `/company/account` para `REQUESTER` y `/login` sin sesión o membresía válida).
+4. **Corrección local de proyecciones (`Corporate Ride Projections`):**
+   - Durante el QA en Staging se detectó que `GET /api/company/rides` devolvía `settlement_id: null` e `is_settled: false` por usar `select('*')` sobre `rides`.
+   - Se reemplazó `select('*')` por `CORPORATE_RIDE_SELECT` (`27` columnas explícitas) y `CorporateRideProjection` en `getCompanyRides()`, `getCorporateRideDigitalTicket()` y `createCorporateRide()`, excluyendo `settlement_id`, `is_settled`, `fare_confirmed_by`, `fare_confirmed_at`, `effective_tax_mode`, `created_by` y `cancelled_by`.
 
 ---
 
-## 2. Estado Actual de Bloques (Solo Local — Sin Push ni Deploy)
-- **Block 0 — Higiene y validación local:** COMPLETADO y consolidado en `main` (`40d44d8`, `a134879`, `b5338ef`).
-- **Block 1 — Jerarquía corporativa e identidad (`e795b216cebfc700bf5722b9025c823964d85f32`):** COMPLETADO localmente. Añadió `parent_company_id` (máx. 2 niveles matriz → sucursal, sin ciclos), `legal_entity_type` (`UNVERIFIED` por defecto), `responsible_name`, `legal_representative_name`, `tax_verification_status`, `normalize_company_nit()`, índice único `uq_companies_normalized_nit`, snapshots de titularidad/NIT en `company_contracts`, `set_company_parent_atomic()` y rollback SQL.
-- **Block 2 — Contratos, tarifas e herencia matriz → sucursal (`da00f1dabdb0010a1de71089b7be3222d44d534e`):** COMPLETADO localmente. Corrigió `_resolve_effective_company_contract_internal` para herencia válida matriz → sucursal manteniendo bloqueos propios, integró el resolver en `update_ride_status_atomic`, consolidó el resolver de destinos/tarifas `resolve_effective_corporate_fare` (`OWN > INHERITED > NONE`) con protección anti-spoofing y preservación de históricos. Auditado y validado en PostgreSQL 16 (incluyendo rollback completo y re-migración), ESLint (`0` errores), `tsc` (`0` errores) y `next build` aislado (`30/30` páginas).
-- **Staging y Producción:** Sin cambios ni migraciones de Block 1/Block 2 aplicadas.
+## 2. Evidencias Principales
+
+- **QA E2E manual en Chrome Staging (`ec08656`, `Preview` `Ready`):**
+  - `PRIMARY_ADMIN` Empresa B: `6 PASS`, `1 NO_DATA` (sin carreras para probar comprobante), sin errores funcionales inesperados.
+  - `PRIMARY_ADMIN` Empresa A: `7 PASS` (comprobante real validado con `@media print`, aislamiento multitenant confirmado; originó el hallazgo `select('*')`).
+  - `REQUESTER` Empresa A: `8 PASS` (menú limitado, historial aislado sin la carrera del administrador, redirección servidor de `/company/users`, `/company/tickets`, `/company/reports` → `/company/account`, HTTP `404` al intentar abrir comprobante ajeno).
+- **Validaciones locales tras la corrección de proyecciones:**
+  - `test_block4b_1_rides_filters_and_isolation.mjs` (`PASS`, incluye verificación PG17 de proyección JSON sin columnas internas), `test_block4b_2_corporate_ride_ticket.mjs` (`PASS`), `test_block4b_3_requester_restrictions.mjs` (`PASS`), `pnpm exec tsc --noEmit` (`0` errores), `pnpm lint` (`0` errores, `5` warnings preexistentes), `pnpm build` (`35/35` páginas), `git diff --check` (`PASS`).
 
 ---
 
-## 3. Auditoría de Preparación — Block 3 (Identidad y Autenticación)
-Realizada en modo **solo lectura** sobre `HEAD` `da00f1d`:
-- **[VERIFICADO]** Block 1 permitió `companies.nit = NULL`, pero el API de credenciales corporativas y `auth.ts` aún exigen `cleanNit` para construir `{cleanNit}@corp.motojat.com`, bloqueando empresas sin NIT.
-- **[VERIFICADO]** Existen cuentas legadas `{cleanNit}@corp.motojat.com` que deben mantenerse operativas sin romper sesiones ni eliminar `auth.users.id`.
-- **[VERIFICADO]** Se requiere tabla `profile_login_aliases` y login dual (NIT o correo) sin exponer `auth.email` real al navegador ni permitir enumeración de cuentas, respetando `protect_profile_security_columns()` (`Service Role`).
-- **[INFERIDO]** `resetPasswordForEmail` falla silenciosamente en entrega real para cuentas sintéticas `@corp.motojat.com`.
-- **[VERIFICADO / PENDIENTE]** `company_users` aún no tiene `is_canonical_admin` ni `role` (previstos para Block 4).
+## 3. Decisiones Vigentes y Restricciones
+
+- **Decisiones aplicables:** `D-018`, `D-025`–`D-030` (`apps/jat-demo` congelado), `D-033`–`D-039`, `D-046`–`D-053`.
+- **Restricciones:** No tocar Producción, no ejecutar `supabase db push` (enlace CLI local apunta a otro proyecto), no modificar RLS, no commitear `AIProjectMemory/`, `lab/`, `AGENTS.md`, `CLAUDE.md` ni scripts operativos.
 
 ---
 
-## 4. Decisiones Aprobadas para Block 3 y Block 4A (`DECISIONS.md`)
-1. **`D-033` (APROBADA):** Identificador interno `corp-{companyId}@internal.motojat.com` para empresas sin NIT ni correo (nunca expuesto ni usable para recovery).
-2. **`D-034` (APROBADA):** Login dual NIT/correo 100% server-side con cookies SSR, rate limiting y errores genéricos anti-enumeración.
-3. **`D-035` (APROBADA):** `409 CONFLICT` ante ambigüedad de cuentas corporativas hasta Block 4A.
-4. **`D-036`–`D-039` (APROBADAS para Block 4A+):** Duplicados en `customers` (warning teléfono / alerta email sin auto-merge), TTL invitaciones `72h`, cuentas legacy `LEGACY_SHARED` (*deny-by-default*) e historial personal estricto por `rides.customer_id` (prohibido bypass por `created_by`).
+## 4. Pendientes y Próxima Sesión Propuesta
+
+1. **Inmediato:** Commit selectivo y push a `staging` de la corrección de proyecciones (`corporate-rides.ts`, `CorporateRideRequestForm.tsx`, pruebas `4B-1`/`4B-2`) y verificación en Vercel Preview de que `GET /api/company/rides` omite `settlement_id` e `is_settled`.
+2. **Siguiente fase:** Auditoría independiente del módulo financiero (solo lectura inicial: tickets corporativos, balance empresas, cuentas por cobrar, liquidaciones 80/20, efectivo/QR, eventos financieros y conciliación).
+3. **Brechas funcionales pendientes:** Gestión de solicitantes en `/company/users` (edición, activación/desactivación, sucursales) y pruebas de escritura QA cuando se autoricen.
 
 ---
 
-## 5. Próximo Paso y Restricciones
-- **Próximo paso:** Solicitar autorización explícita del usuario para iniciar la implementación LOCAL de **Block 3** (entorno PostgreSQL 16 local).
-- **Restricciones:** Leer `AGENTS.md` y `AIProjectMemory/NEXT_SESSION.md` al iniciar. Prohibido hacer commits, push, deploy, tocar Staging/Producción, `.env*`, `apps/jat-demo` o `apps/jat-app/scripts/etapa1_results.json`.
+## 5. Archivos de ProjectBrain Actualizados
+
+- `AIProjectMemory/NEXT_SESSION.md`
+- `AIProjectMemory/ROADMAP.md`
+- `AIProjectMemory/ENVIRONMENTS.md`
+- `AIProjectMemory/HANDOFF_PACKET.md`

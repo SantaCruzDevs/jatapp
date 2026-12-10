@@ -29,6 +29,8 @@ assert.equal(fnCodeOnly.includes("from('drivers')"), false, 'Must NOT query driv
 assert.equal(fnCodeOnly.includes("from('profiles')"), false, 'Must NOT query profiles table under Option A');
 assert.equal(fnCodeOnly.includes("from('corporate_tickets_requester_v')"), true, 'Must query corporate_tickets_requester_v');
 assert.equal(fnCodeOnly.includes(".eq('root_company_id_snapshot', rootCompanyId)"), true, 'Must scope ride query by rootCompanyId');
+assert.equal(fnCodeOnly.includes('CORPORATE_RIDE_SELECT'), true, 'getCorporateRideDigitalTicket must use explicit CORPORATE_RIDE_SELECT projection');
+assert.equal(/\*\s*,/.test(fnCodeOnly), false, 'getCorporateRideDigitalTicket must NOT use select(*)');
 
 // Route & 404 handling
 assert.equal(ticketPageSrc.includes('notFound()'), true, 'Ticket route must return 404 via notFound() on missing/unauthorized/invalid ID');

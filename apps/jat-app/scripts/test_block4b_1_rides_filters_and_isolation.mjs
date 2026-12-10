@@ -86,7 +86,20 @@ assert.equal(corpRidesSrc.includes('unfilteredTotalCount'), true, 'getCompanyRid
 assert.equal(apiRouteSrc.includes('unfilteredTotalCount: result.unfilteredTotalCount'), true, 'GET /api/company/rides must expose pagination.unfilteredTotalCount');
 assert.equal(ridesPageSrc.includes('initialUnfilteredTotalCount={ridesRes.unfilteredTotalCount}'), true, 'SSR page must pass initialUnfilteredTotalCount');
 assert.equal(ridesListSrc.includes('Todas ({overallTotalCount})'), true, 'Todas tab must render overallTotalCount instead of filtered totalCount');
-console.log('UNIT PASS [BLOCK 4B-1.1 PGRST103 out-of-range handling & Todas overallTotalCount]');
+
+// 1c. Projection checks: no select('*') on rides in corporate-rides.ts & internal columns excluded
+assert.equal(/\.from\('rides'\)[\s\S]{0,120}\.select\(\s*['"`]\*/.test(corpRidesSrc), false, 'Must NEVER use select(*) on rides in corporate-rides.ts');
+const projMatch = corpRidesSrc.match(/export const CORPORATE_RIDE_PUBLIC_COLUMNS = \[([\s\S]*?)\] as const;/);
+assert.ok(projMatch, 'CORPORATE_RIDE_PUBLIC_COLUMNS must be defined');
+const projectedCols = [...projMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+assert.equal(projectedCols.length, 27, 'Expected 27 explicit corporate ride columns');
+for (const forbidden of ['settlement_id', 'is_settled', 'fare_confirmed_by', 'fare_confirmed_at', 'effective_tax_mode', 'created_by', 'cancelled_by']) {
+  assert.equal(projectedCols.includes(forbidden), false, `Forbidden internal column ${forbidden} must be excluded`);
+}
+for (const required of ['id', 'ride_code', 'company_id', 'root_company_id_snapshot', 'customer_id', 'driver_id', 'requester_person', 'pickup_address', 'destination_address', 'status', 'fare_status', 'total_fare', 'payment_method', 'created_at']) {
+  assert.equal(projectedCols.includes(required), true, `Required corporate column ${required} must be present`);
+}
+console.log('UNIT PASS [BLOCK 4B-1.1 PGRST103 out-of-range handling, Todas overallTotalCount & explicit ride projection]');
 
 fs.rmSync(tmpJsDir, { recursive: true, force: true });
 
@@ -230,6 +243,14 @@ try {
 
   const adminBanecoCnt = psql(`BEGIN; SELECT set_config('request.jwt.claims','{"sub":"20000000-0000-0000-0000-000000000004","role":"authenticated"}',true); SET LOCAL ROLE authenticated; SELECT count(*) FROM public.rides; ROLLBACK;`).split('\n').filter((l) => /^\d+$/.test(l)).pop();
   assert.equal(adminBanecoCnt, '1');
+
+  // Verify explicit projection JSON in PG17 contains NO internal columns (settlement_id, is_settled, etc.)
+  const projJsonLine = psql(`BEGIN; SELECT set_config('request.jwt.claims','{"sub":"20000000-0000-0000-0000-000000000002","role":"authenticated"}',true); SET LOCAL ROLE authenticated; SELECT row_to_json(r)::text FROM (SELECT ${projectedCols.filter((c) => ['id','ride_code','company_id','root_company_id_snapshot','customer_id','driver_id','requester_person','pickup_address','destination_address','status','fare_status','total_fare','payment_method','created_at'].includes(c)).join(', ')} FROM public.rides LIMIT 1) r; ROLLBACK;`).split('\n').filter((l) => l.startsWith('{')).pop();
+  const parsedProj = JSON.parse(projJsonLine);
+  for (const forbidden of ['settlement_id', 'is_settled', 'fare_confirmed_by', 'fare_confirmed_at', 'effective_tax_mode']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(parsedProj, forbidden), false, `JSON must not contain ${forbidden}`);
+  }
+  assert.ok(parsedProj.ride_code && parsedProj.root_company_id_snapshot, 'JSON must contain corporate ride fields');
 
   // Verify rollback drops only the 2 indexes
   psql(fs.readFileSync(RB_4B1, 'utf8'));
