@@ -2109,8 +2109,10 @@ export function evaluateAnnualClosingEligibility(
     cash_facturacion: 0,
     qr_facturacion: 0,
     ticket_facturacion: 0,
+    period_corporate_tax: 0,
     period_corporate_payments: 0,
     period_corporate_adjustments: 0,
+    unreconciled_overpayments: sortedMonths[sortedMonths.length - 1]?.snapshot_summary?.unreconciled_overpayments ?? 0,
     paid_settlements_amount: 0,
     renditions_received_amount: 0,
     void_reversals_amount: 0,
@@ -2142,6 +2144,9 @@ export function evaluateAnnualClosingEligibility(
     consolidatedSummary.cash_facturacion = round2(consolidatedSummary.cash_facturacion + s.cash_facturacion);
     consolidatedSummary.qr_facturacion = round2(consolidatedSummary.qr_facturacion + s.qr_facturacion);
     consolidatedSummary.ticket_facturacion = round2(consolidatedSummary.ticket_facturacion + s.ticket_facturacion);
+    consolidatedSummary.period_corporate_tax = round2(
+      (consolidatedSummary.period_corporate_tax || 0) + (s.period_corporate_tax || 0)
+    );
     consolidatedSummary.period_corporate_payments = round2(
       consolidatedSummary.period_corporate_payments + s.period_corporate_payments
     );

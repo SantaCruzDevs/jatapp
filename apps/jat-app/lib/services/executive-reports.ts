@@ -838,8 +838,7 @@ export async function savePeriodClosing(
     .single();
 
   if (error) {
-    console.warn('Could not save closing to period_closings table (fallback to local audit snapshot):', error.message);
-    return { closing: insertPayload, error: null };
+    return { closing: null, error: new Error(error.message) };
   }
 
   return { closing: data as Record<string, unknown>, error: null };
@@ -859,8 +858,7 @@ export async function getHistoricalPeriodClosings(): Promise<{
     .order('closed_at', { ascending: false });
 
   if (error) {
-    console.warn('Fallback: period_closings table query failed:', error.message);
-    return { closings: [], error: null };
+    return { closings: null, error: new Error(error.message) };
   }
 
   return { closings: data || [], error: null };

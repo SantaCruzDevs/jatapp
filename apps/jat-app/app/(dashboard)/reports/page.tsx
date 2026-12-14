@@ -11,7 +11,6 @@ import {
   getCompanyDebtRankingPage,
   getDailyMovementLogs,
   exportExecutiveReportCSV,
-  savePeriodClosing,
   ExecutiveMetrics,
   DriverPerformanceReport,
   CompanyPerformanceReport,
@@ -93,10 +92,6 @@ export default function ExecutiveReportsPage() {
 
   // Independent Annual Statement Modal (Etapa 2)
   const [isAnnualStatementModalOpen, setIsAnnualStatementModalOpen] = useState(false);
-
-  // Global Closing Modal State
-  const [isClosingModalOpen, setIsClosingModalOpen] = useState(false);
-  const [isClosingSuccess, setIsClosingSuccess] = useState(false);
 
   // Corporate Account Statement Modal State
   const [selectedCompanyForAccountModal, setSelectedCompanyForAccountModal] = useState<{ id: string; businessName: string } | null>(null);
@@ -270,19 +265,6 @@ export default function ExecutiveReportsPage() {
     a.download = `Reporte_Ejecutivo_MotoJAT_${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  };
-
-  // Execute Global Period Closing
-  const handleConfirmGlobalClose = async () => {
-    if (metrics) {
-      await savePeriodClosing(metrics);
-    }
-    setIsClosingSuccess(true);
-    setSuccessMsg(`Cierre Global de Período congelado y registrado en base de datos con éxito.`);
-    setTimeout(() => {
-      setIsClosingModalOpen(false);
-      setIsClosingSuccess(false);
-    }, 1500);
   };
 
   return (
@@ -917,50 +899,6 @@ export default function ExecutiveReportsPage() {
           </div>
         )}
       </main>
-
-      {/* GLOBAL CLOSING CONFIRMATION MODAL */}
-      {isClosingModalOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5 animate-scaleUp text-center">
-            <div className="p-3 bg-purple-500/10 border border-purple-500/30 text-purple-400 rounded-2xl w-14 h-14 mx-auto flex items-center justify-center">
-              <Lock className="w-8 h-8" />
-            </div>
-
-            <div>
-              <h3 className="text-base font-bold text-white font-heading">
-                Confirmar Cierre Global de Período
-              </h3>
-              <p className="text-xs text-slate-300 mt-2">
-                Esta acción auditará y congelará la facturación de Bs. {metrics?.gross_facturacion.toFixed(2)} para el corte seleccionado.
-              </p>
-            </div>
-
-            {isClosingSuccess ? (
-              <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                <CheckCircle2 className="w-5 h-5" />
-                <span>¡Cierre Global Ejecutado y Registrado!</span>
-              </div>
-            ) : (
-              <div className="flex items-center justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsClosingModalOpen(false)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmGlobalClose}
-                  className="px-5 py-2 bg-purple-500 hover:bg-purple-400 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md"
-                >
-                  <span>Confirmar Cierre</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* INDEPENDENT ANNUAL FINANCIAL STATEMENT MODAL (ETAPA 2 PENDING) */}
       {isAnnualStatementModalOpen && (
