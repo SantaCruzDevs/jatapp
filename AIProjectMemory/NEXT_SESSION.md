@@ -1,31 +1,28 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-14T13:30:00-04:00`
-- **Hash completo de `HEAD`:** `20ca449c839e8926888c7ce5fb6b44f350f47b1e`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `20ca449c839e8926888c7ce5fb6b44f350f47b1e`, cambios locales de P0-01.1 + P0-04 sin commit)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, `73/73` migraciones hasta `20261210000003`) + Vercel Preview (`dpl_FS2QfBuWedbbWH8MCoWkbWJ61Uns` `Ready`); `20261214000001` (P0-01.1) y `20261214000002` (P0-04) implementadas y validadas **exclusivamente en local (NO aplicadas en Staging/Producción)**.
+- **Última actualización:** `2026-12-14T14:35:00-04:00`
+- **Hash completo de `HEAD`:** `6093918a17d0faa7a75acc25b316e4bfaab23f1c`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `6093918a17d0faa7a75acc25b316e4bfaab23f1c`)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, `75/75` migraciones hasta `20261214000002`, backup previo `staging_pre_p0_01_1_p0_04_20261214.dump` verificado) + Vercel Preview (`dpl_HkCwx3JSzX96cbF6kogL7uUWkspH` `Ready`); Producción (`kttrzfwgccsukwkgogox`) sin modificaciones (auditoría READ ONLY bloqueada por falta de credenciales locales y timeout `544` de `supabase migration list --remote`).
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
 
 ## 1. Estado Actual Consolidado
 
-> **RESUMEN VIGENTE (`2026-12-14` — Implementación Local P0-01.1 y P0-04 completada y validada):**
-> - **HECHOS CONFIRMADOS (LOCAL — sin commit ni push, Staging/Producción intactos):**
->   - **P0-01.1 (Resolución fiscal bitemporal y FIFO multi-régimen):**
->     - Migración `20261214000001_p0_01_1_effective_tax_mode_fifo.sql` + rollback exacto a `20261210000003`: `register_company_payment_atomic()` resuelve `rides.effective_tax_mode` con fallback bitemporal determinístico en `company_tax_mode_history` (`valid_from`, `valid_to`, `recorded_at`, `event_sequence`, cutoff) → `companies.tax_mode` → `SIN_FACTURA`, y mantiene acumuladores FIFO independientes por régimen en orden global `created_at ASC, id ASC`.
->     - TypeScript alineado: `lib/reports/dashboard-kpis.ts` (`CorporateRideInput.effective_tax_mode`, `computeCompanyConsolidatedMetrics`, `buildCompanyIndicatorDetails`), `lib/services/company-account.ts` y `lib/services/statement-pdf.ts`.
->   - **P0-04 (Cierre Global mensual — impuesto acumulado, ajustes y sobrepagos):**
->     - Migración `20261214000002_p0_04_global_closing_tax_and_overpayments.sql` + rollback exacto a `20261124000002`: columnas aditivas `period_corporate_tax` y `unreconciled_overpayments` (`DEFAULT 0.00`) en `period_closing_snapshots`, actualización de `_compute_monthly_closing_cut()` y `execute_monthly_closing_atomic()` con delta fiscal marginal acumulado por `(company_id, resolved_tax_mode)`, signo `-ABS` para `credit_discount` y `+ABS` para `charge_increase`, inclusión de `confirmed` + `unreconciled_overpayment` usando `applied_amount` para `closing_receivables >= 0`, `amount` para `period_corporate_payments`, y `overpayment_amount` como fuente única no duplicada para `unreconciled_overpayments >= 0`.
->     - TypeScript alineado: `lib/reports/dashboard-kpis.ts` (`GlobalClosingSnapshotSummary`) y `lib/services/global-closing.ts` (`mapRawSnapshot`).
->   - **Validaciones locales ejecutadas tras edición:**
->     - `test_p0_01_1_effective_tax_mode_fifo.mjs`: `P0011_EXIT=0` (`PG17 PASS`, igualdad exacta SQL/TS, fallback bitemporal, concurrencia, idempotencia, invariancia 80/20 y rollback exacto).
->     - `test_p0_04_global_closing_tax_and_overpayments.mjs`: `P004_EXIT=0` (`PG17 PASS`, delta `10.04` multi-mes, transición `SIN_FACTURA → EFECTIVA_14_94`, `credit_discount`/`charge_increase`, separación `closing_receivables=69.98` vs `unreconciled_overpayments=27.31`, coincidencia exacta con P0-01.1, invariancia 80/20 y rollback exacto).
->     - `test_p0_01_company_payment_tax_mode.mjs`: `P001_EXIT=0`.
->     - `test_p0_01_dashboard_kpis_fifo.mjs`: `UNIT_EXIT=0`.
->     - `tsc --noEmit`: `TSC_EXIT=0`; `eslint .`: `LINT_EXIT=0` (`0` errores, `5` warnings preexistentes); `next build`: `BUILD_EXIT=0` (`35/35`); `git diff --check`: `DIFF_CHECK_EXIT=0`; `apps/jat-demo`: intacto.
+> **RESUMEN VIGENTE (`2026-12-14` — Integración P0-01.1 y P0-04 completada en Staging — `6093918`):**
+> - **HECHOS CONFIRMADOS (STAGING — `6093918`):**
+>   - **Commit y publicación:** `6093918a17d0faa7a75acc25b316e4bfaab23f1c` (`fix(finance): harden historical tax and monthly closing`, 15 archivos) publicado en `origin/staging` y desplegado en Vercel Preview (`dpl_HkCwx3JSzX96cbF6kogL7uUWkspH`, `Ready`, `0` errores de build).
+>   - **Backup y migraciones en Staging (`sfasatzcowqwrtgsbagh`):**
+>     - Backup previo completo: `scratch/backups/staging_pre_p0_01_1_p0_04_20261214.dump` (`1337501` bytes, SHA-256: `03C13707C8A8F2DEDE507C58EAD293FA7EA90BDE57183954D846D9017A2CB6F7`, `pg_restore` `TOC_LINES=1767`, `RESTORE_STREAM=OK`).
+>     - Aplicadas en orden `20261214000001_p0_01_1_effective_tax_mode_fifo.sql` (SHA-256: `08FA4EEF51534E35BEF6D315E82AA52F47A3C387F658BF9A1282845FB767D724`) y `20261214000002_p0_04_global_closing_tax_and_overpayments.sql` (SHA-256: `319395DB14812DC4039A47E359F3737012E94F390B55F112D1DD22DFEDC9C732`), reparadas en `schema_migrations` (`75/75` totales).
+>     - Verificación DB post-migración: `NEW_COLS` (`period_corporate_tax`, `unreconciled_overpayments`), `SECURITY DEFINER` + `search_path=public, pg_temp` + ACLs (`_compute_monthly_closing_cut` sin `EXECUTE` público/anon/auth/srv), `98` políticas RLS intactas, `0` snapshots previos alterados.
+>   - **QA post-migración en Staging (`BEGIN ... ROLLBACK`) + Vercel Preview:**
+>     - Staging DB (`STAGING_QA_EXIT=0`): `P0-01.1` (`a_app=50.00`, `b_app=22.69`, `b_ov=27.31`, `b_st=unreconciled_overpayment`, `idem=t`), `P0-04` (`cut_invariant=t`, `ds_unchanged=t`, aislamiento `recorded_at <= p_cutoff_recorded_at`), `POST_ROLLBACK|3|1|0|0` (`0` residuos).
+>     - Vercel Preview (`dpl_HkCwx3JSzX96cbF6kogL7uUWkspH`): `/company/account` y `/company/rides` HTTP `200`, `GET .../auth/v1/health [200]` hacia `sfasatzcowqwrtgsbagh`, `0` solicitudes a `kttrzfwgccsukwkgogox`, `0` HTTP `500`, `0` errores JS.
+>   - **Auditoría READ ONLY de Producción (`kttrzfwgccsukwkgogox`):** **BLOCKED** (sin credenciales locales de Producción en `.env*` — `.env.local` apunta a Staging — y `npx supabase migration list --remote` falló con `DbConfigLoginRoleStatusError 544` por timeout de conexión). Producción no tocada.
 > - **PRÓXIMO PASO:**
->   - Revisión del usuario para autorizar respaldo/despliegue controlado de `20261214000001` (P0-01.1) y `20261214000002` (P0-04) en Staging y publicación en `origin/staging` (más la inspección visual pendiente de P0-01 en sesión `ADMIN`/`SUPERADMIN` y `P0-02`/`P0-03`/`P0-05`).
+>   - Esperar autorización expresa antes de cualquier intervención en Producción (`kttrzfwgccsukwkgogox`), y continuar según prioridad del propietario con inspección visual `ADMIN`/`SUPERADMIN` de indicadores financieros, `P0-02`/`P0-03`/`P0-05` o **Bloque 2 — API de Autenticación Móvil (`D-055`)**.
 >
 > **HISTORIAL PREVIO (`2026-12-14` — Cierre P0-01: `register_company_payment_atomic` con `tax_mode` y FIFO acumulado en Staging):**
 > - **HECHOS CONFIRMADOS (P0-01 — `20ca449`):**
