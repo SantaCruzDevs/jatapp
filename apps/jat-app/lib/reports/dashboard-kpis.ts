@@ -1181,6 +1181,7 @@ export interface CorporateRideInput {
   total_fare: number | string | null;
   status?: string | null;
   payment_method?: string | null;
+  effective_tax_mode?: CompanyTaxMode | null;
   created_at: string;
 }
 
@@ -1212,6 +1213,23 @@ export function getSignedAdjustmentAmount(a: Pick<CorporateAdjustmentInput, 'amo
   return amt;
 }
 
+export function resolveRideTaxMode(
+  rideTaxMode: CompanyTaxMode | string | null | undefined,
+  fallbackTaxMode: CompanyTaxMode = 'SIN_FACTURA'
+): CompanyTaxMode {
+  const candidate = rideTaxMode || fallbackTaxMode || 'SIN_FACTURA';
+  if (candidate === 'IVA_13' || candidate === 'EFECTIVA_14_94' || candidate === 'SIN_FACTURA') {
+    return candidate;
+  }
+  return 'SIN_FACTURA';
+}
+
+export function taxRateForMode(taxMode: CompanyTaxMode): number {
+  if (taxMode === 'IVA_13') return 0.13;
+  if (taxMode === 'EFECTIVA_14_94') return 0.1494;
+  return 0;
+}
+
 /**
  * Computes consolidated historical corporate account metrics.
  * Never depends on UI date filters.
@@ -1219,19 +1237,38 @@ export function getSignedAdjustmentAmount(a: Pick<CorporateAdjustmentInput, 'amo
  */
 export function computeCompanyConsolidatedMetrics(
   taxMode: CompanyTaxMode,
-  ticketRides: Pick<CorporateRideInput, 'total_fare' | 'status' | 'payment_method'>[],
+  ticketRides: Pick<CorporateRideInput, 'total_fare' | 'status' | 'payment_method' | 'effective_tax_mode'>[],
   payments: Pick<CorporatePaymentInput, 'amount' | 'payment_status' | 'payment_date'>[],
   adjustments: Pick<CorporateAdjustmentInput, 'amount' | 'adjustment_type' | 'adjustment_status'>[]
 ): CompanyConsolidatedMetrics {
-  let baseSum = 0;
+  const baseByMode: Record<CompanyTaxMode, number> = {
+    SIN_FACTURA: 0,
+    IVA_13: 0,
+    EFECTIVA_14_94: 0,
+  };
   for (const r of ticketRides) {
     if (r.status && r.status !== 'completed') continue;
     if (r.payment_method && r.payment_method.toLowerCase() !== 'ticket') continue;
-    baseSum += Number(r.total_fare || 0);
+    const m = resolveRideTaxMode(r.effective_tax_mode, taxMode || 'SIN_FACTURA');
+    baseByMode[m] += Number(r.total_fare || 0);
   }
-  const subtotalBase = round2(baseSum);
-  const taxBreakdown = calculateTaxSurcharge(subtotalBase, taxMode || 'SIN_FACTURA');
-  const totalBilled = taxBreakdown.total_with_tax;
+
+  const subtotalBase = round2(baseByMode.SIN_FACTURA + baseByMode.IVA_13 + baseByMode.EFECTIVA_14_94);
+  const sinTotal = round2(baseByMode.SIN_FACTURA);
+  const ivaBase = round2(baseByMode.IVA_13);
+  const ivaTax = round2(ivaBase * 0.13);
+  const effBase = round2(baseByMode.EFECTIVA_14_94);
+  const effTax = round2(effBase * 0.1494);
+  const taxAmount = round2(ivaTax + effTax);
+  const totalBilled = round2(sinTotal + ivaBase + ivaTax + effBase + effTax);
+
+  const defaultBreakdown = calculateTaxSurcharge(subtotalBase, taxMode || 'SIN_FACTURA');
+  const taxBreakdown = {
+    ...defaultBreakdown,
+    subtotal_base: subtotalBase,
+    tax_amount: taxAmount,
+    total_with_tax: totalBilled,
+  };
 
   const validPayments = payments.filter((p) => !p.payment_status || p.payment_status !== 'voided');
   let paySum = 0;
@@ -1329,7 +1366,6 @@ export function buildCompanyIndicatorDetails(
   allocations: { ride_id: string; payment_id: string; amount_applied: number | string }[]
 ): CompanyIndicatorDetails {
   const metrics = computeCompanyConsolidatedMetrics(taxMode, ticketRides, payments, adjustments);
-  const taxRate = taxMode === 'IVA_13' ? 0.13 : taxMode === 'EFECTIVA_14_94' ? 0.1494 : 0;
 
   const validPaymentIds = new Set(
     payments.filter((p) => !p.payment_status || p.payment_status !== 'voided').map((p) => p.id)
@@ -1349,15 +1385,21 @@ export function buildCompanyIndicatorDetails(
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
 
-  let runningBase = 0;
-  let runningWithTax = 0;
+  const accByMode: Record<CompanyTaxMode, { runningBase: number; runningWithTax: number }> = {
+    SIN_FACTURA: { runningBase: 0, runningWithTax: 0 },
+    IVA_13: { runningBase: 0, runningWithTax: 0 },
+    EFECTIVA_14_94: { runningBase: 0, runningWithTax: 0 },
+  };
   const billedCharges: BilledChargeDetailItem[] = completedRides.map((r) => {
     const baseAmount = round2(Number(r.total_fare || 0));
-    runningBase = round2(runningBase + baseAmount);
-    const targetCumWithTax = round2(runningBase + round2(runningBase * taxRate));
-    const totalWithTax = Math.max(0, round2(targetCumWithTax - runningWithTax));
+    const mode = resolveRideTaxMode(r.effective_tax_mode, taxMode);
+    const rate = taxRateForMode(mode);
+    const acc = accByMode[mode];
+    acc.runningBase = round2(acc.runningBase + baseAmount);
+    const targetCumWithTax = round2(acc.runningBase + round2(acc.runningBase * rate));
+    const totalWithTax = Math.max(0, round2(targetCumWithTax - acc.runningWithTax));
     const taxAmount = round2(totalWithTax - baseAmount);
-    runningWithTax = round2(runningWithTax + totalWithTax);
+    acc.runningWithTax = round2(acc.runningWithTax + totalWithTax);
 
     const allocatedBase = allocByRide.get(r.id) || 0;
     let paymentStatus: 'PAGADO' | 'PARCIAL' | 'PENDIENTE' = 'PENDIENTE';
@@ -1617,8 +1659,10 @@ export interface GlobalClosingSnapshotSummary {
   cash_facturacion: number;
   qr_facturacion: number;
   ticket_facturacion: number;
+  period_corporate_tax?: number;
   period_corporate_payments: number;
   period_corporate_adjustments?: number;
+  unreconciled_overpayments?: number;
   paid_settlements_amount: number;
   renditions_received_amount?: number;
   void_reversals_amount?: number;

@@ -2,60 +2,42 @@
 
 > **Advertencia obligatoria:** Ante cualquier contradicción, prevalecen las decisiones aprobadas de `DECISIONS.md` y la evidencia actual del repositorio. Las propuestas no constituyen decisiones aprobadas.
 
-- **Fecha de generación:** 2026-12-10
-- **Rama / Anclaje Git:** `staging` @ `ec086565e704baa345fa40a41db197e29dddeb1a`
-- **Último commit:** `ec08656` (`feat(company): complete corporate portal block 4B`) + corrección local pendiente de commit (`CorporateRideProjection` / `CORPORATE_RIDE_SELECT`)
-- **Estado de ambientes:** **Staging** migrado hasta `20261209000005` y desplegado (`Preview` `Ready` en `ec08656`); **Producción** y `apps/jat-demo` **NO TOCADOS / INTACTOS**.
+- **Fecha de generación:** 2026-12-14
+- **Rama / Anclaje Git:** `staging` @ `20ca449c839e8926888c7ce5fb6b44f350f47b1e` (`origin/staging` sincronizada en `20ca449`)
+- **Último commit:** `20ca449` (`fix(finance): align corporate payment tax and FIFO reporting`)
+- **Estado de ambientes:** **Proyecto Staging** migrado hasta `20261210000003` (`73/73`, reparado como `applied`) y desplegado (`Preview` `Ready` en `20ca449`); **Proyecto Producción** y `apps/jat-demo` **NO TOCADOS / INTACTOS**.
 
 ---
 
-## 1. Objetivo Alcanzado (`BLOCK 4B` + `QA E2E 4B-4D` + Corrección de proyecciones)
+## 1. Objetivo Alcanzado (`P0-01 — Pagos Corporativos con tax_mode y FIFO Acumulado`)
 
-Se completó la evolución funcional del portal corporativo (`BLOCK 4B-1`, `4B-1.1`, `4B-2`, `4B-3`), su migración y validación E2E en Staging (`4B-4D`), y la corrección local del hallazgo de proyección amplia en `rides`:
-
-1. **Filtros temporales `America/La_Paz` y paginación real (`BLOCK 4B-1` / `4B-1.1`):**
-   - Helper puro `resolveLaPazDateRange()` para intervalos semiabiertos UTC-4 (`day`, `month`, `current_month`, `semester`, `year`, `range`, `all`).
-   - `getCompanyRides()` y `GET /api/company/rides` con paginación `.range(...)`, `unfilteredTotalCount` para mantener el contador real de la pestaña «Todas», manejo controlado de `PGRST103` y consulta separada a `corporate_tickets_requester_v` (sin `settlement_id`).
-   - Migración `20261209000005_block4b_1_rides_history_indexes.sql` (+ rollback) aplicada y verificada en Staging.
-2. **Comprobante digital desde el historial (`BLOCK 4B-2`, Opción A):**
-   - Ruta `/company/rides/[id]/ticket` con `getCorporateRideDigitalTicket()`, botón `Ver ticket` para `Efectivo`, `QR` y `Ticket`, reglas Opción A para conductor sin ampliar RLS ni consultar `drivers`/`profiles`/`system_settings`, impresión limpia (`print:hidden` en `Sidebar`, `Topbar` y barra de acciones) y respuesta `404` ante IDs inválidos o no autorizados.
-3. **Restricciones del portal `REQUESTER` (`BLOCK 4B-3`):**
-   - Ocultamiento en `Sidebar` y `/company/account` de `Usuarios & Solicitantes`, `Tickets Corporativos` y `Reportes de Consumo` para `REQUESTER`, más guardas del lado servidor en `/company/users`, `/company/tickets` y `/company/reports` (redirección a `/company/account` para `REQUESTER` y `/login` sin sesión o membresía válida).
-4. **Corrección local de proyecciones (`Corporate Ride Projections`):**
-   - Durante el QA en Staging se detectó que `GET /api/company/rides` devolvía `settlement_id: null` e `is_settled: false` por usar `select('*')` sobre `rides`.
-   - Se reemplazó `select('*')` por `CORPORATE_RIDE_SELECT` (`27` columnas explícitas) y `CorporateRideProjection` en `getCompanyRides()`, `getCorporateRideDigitalTicket()` y `createCorporateRide()`, excluyendo `settlement_id`, `is_settled`, `fare_confirmed_by`, `fare_confirmed_at`, `effective_tax_mode`, `created_by` y `cancelled_by`.
+1. **RPC `public.register_company_payment_atomic` (`20261210000003`):**
+   - Serialización por empresa (`FOR UPDATE` sobre `companies`) leyendo `tax_mode` (`SIN_FACTURA` 0%, `IVA_13` 13%, `EFECTIVA_14_94` 14.94%).
+   - Impuesto calculado sobre la deuda agregada de carreras `Ticket` completadas no liquidadas (`ROUND(base_total * tax_rate, 2)`), excluyendo estrictamente `Efectivo` y `QR`.
+   - Imputación FIFO por carrera (`ORDER BY created_at ASC, id ASC`) mediante redondeo acumulado (`SUM(caps) === deuda_corporativa_reconocida`, invariancia de prefijo ante nuevas carreras post-pago parcial, exclusión de pagos `voided`).
+   - Independencia total de `driver_settlements` y `driver_settlement_items` (reparto 80/20 sobre bruto intacto).
+2. **Alineación Frontend/KPI (`lib/reports/dashboard-kpis.ts`):**
+   - `buildCompanyIndicatorDetails()` replicando el redondeo acumulado FIFO, orden determinístico lexicográfico (`created_at`, `id`) y evaluación `PAGADO` contra `totalWithTax`.
 
 ---
 
-## 2. Evidencias Principales
+## 2. Evidencias Clasificadas por Tipo
 
-- **QA E2E manual en Chrome Staging (`ec08656`, `Preview` `Ready`):**
-  - `PRIMARY_ADMIN` Empresa B: `6 PASS`, `1 NO_DATA` (sin carreras para probar comprobante), sin errores funcionales inesperados.
-  - `PRIMARY_ADMIN` Empresa A: `7 PASS` (comprobante real validado con `@media print`, aislamiento multitenant confirmado; originó el hallazgo `select('*')`).
-  - `REQUESTER` Empresa A: `8 PASS` (menú limitado, historial aislado sin la carrera del administrador, redirección servidor de `/company/users`, `/company/tickets`, `/company/reports` → `/company/account`, HTTP `404` al intentar abrir comprobante ajeno).
-- **Validaciones locales tras la corrección de proyecciones:**
-  - `test_block4b_1_rides_filters_and_isolation.mjs` (`PASS`, incluye verificación PG17 de proyección JSON sin columnas internas), `test_block4b_2_corporate_ride_ticket.mjs` (`PASS`), `test_block4b_3_requester_restrictions.mjs` (`PASS`), `pnpm exec tsc --noEmit` (`0` errores), `pnpm lint` (`0` errores, `5` warnings preexistentes), `pnpm build` (`35/35` páginas), `git diff --check` (`PASS`).
-
----
-
-## 3. Decisiones Vigentes y Restricciones
-
-- **Decisiones aplicables:** `D-018`, `D-025`–`D-030` (`apps/jat-demo` congelado), `D-033`–`D-039`, `D-046`–`D-053`.
-- **Restricciones:** No tocar Producción, no ejecutar `supabase db push` (enlace CLI local apunta a otro proyecto), no modificar RLS, no commitear `AIProjectMemory/`, `lab/`, `AGENTS.md`, `CLAUDE.md` ni scripts operativos.
+- **Base de datos Staging:**
+  - Respaldo completo previo + definición SQL de la RPC exportados antes de migrar.
+  - Migración `20261210000003` aplicada y registrada (`73/73` en `schema_migrations`, sin reejecución de SQL).
+  - QA controlado (`BEGIN; ... ROLLBACK;`): `SIN_FACTURA`, `IVA_13`, `EFECTIVA_14_94`, exclusión Cash/QR, parciales + nueva carrera post-parcial + sucesivo, anulación `voided` + repago, idempotencia + `23505`, invariancia de liquidaciones 80/20 (`QA_EXIT=0`, `0` residuos).
+  - QA multi-sesión paralelo (`2` sesiones simultáneas) + liquidaciones sintéticas preexistentes: serialización exacta (`applied=113.00`, `overpayment=113.00`), snapshot 80/20 sin cambios y limpieza verificada (`ZERO_CHECK` limpio, `PHASE_B_EXIT=0`).
+- **Pruebas locales y estáticas (`20ca449`):**
+  - `test_p0_01_company_payment_tax_mode.mjs` (`PG17_EXIT=0`), `test_p0_01_dashboard_kpis_fifo.mjs` (`UNIT_EXIT=0`), `tsc --noEmit` (`TSC_EXIT=0`), `eslint` (`LINT_EXIT=0`), `next build` (`BUILD_EXIT=0`, `35/35`), `git diff --check` (`DIFF_CHECK_EXIT=0`), `apps/jat-demo` intacto.
+- **Vercel Preview (`dpl_FS2QfBuWedbbWH8MCoWkbWJ61Uns`):**
+  - Estado `Ready` en alias Staging, tráfico confirmado exclusivamente hacia Proyecto Staging (`0` solicitudes a Producción), `0` errores HTTP `500` y `0` errores JS de ejecución.
 
 ---
 
-## 4. Pendientes y Próxima Sesión Propuesta
+## 3. Pendientes Explícitos y Próximo Frente
 
-1. **Inmediato:** Commit selectivo y push a `staging` de la corrección de proyecciones (`corporate-rides.ts`, `CorporateRideRequestForm.tsx`, pruebas `4B-1`/`4B-2`) y verificación en Vercel Preview de que `GET /api/company/rides` omite `settlement_id` e `is_settled`.
-2. **Siguiente fase:** Auditoría independiente del módulo financiero (solo lectura inicial: tickets corporativos, balance empresas, cuentas por cobrar, liquidaciones 80/20, efectivo/QR, eventos financieros y conciliación).
-3. **Brechas funcionales pendientes:** Gestión de solicitantes en `/company/users` (edición, activación/desactivación, sucursales) y pruebas de escritura QA cuando se autoricen.
-
----
-
-## 5. Archivos de ProjectBrain Actualizados
-
-- `AIProjectMemory/NEXT_SESSION.md`
-- `AIProjectMemory/ROADMAP.md`
-- `AIProjectMemory/ENVIRONMENTS.md`
-- `AIProjectMemory/HANDOFF_PACKET.md`
+- **Validación visual pendiente:** La inspección visual de los indicadores financieros desde una sesión `ADMIN`/`SUPERADMIN` todavía está pendiente (en Chrome solo se verificó una sesión `CLIENT_USER / REQUESTER`).
+- **QA HTTP heredado pendiente (Bloque 1):** `DRIVER` rechazado (`403`) en Settings, `PRIMARY_ADMIN` autorizado en endpoints financieros y casos `A6` en HTTP real.
+- **Próximo frente:** Auditoría e implementación de **P0-04 (`_compute_monthly_closing_cut`)**, seguido de `P0-02`, `P0-03`, `P0-05` y **Bloque 2 — API de Autenticación Móvil (`D-055`)**.
+- **Decisiones aplicables:** `D-018`, `D-025`–`D-030`, `D-033`–`D-039`, `D-046`–`D-056`.

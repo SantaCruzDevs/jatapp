@@ -127,6 +127,7 @@ export async function getPendingStatementData(
       created_at: string;
       status: string;
       payment_method: string;
+      effective_tax_mode?: CompanyTaxMode | null;
       driver?: { movil_number?: number } | { movil_number?: number }[] | null;
     }
 
@@ -145,6 +146,7 @@ export async function getPendingStatementData(
             created_at,
             status,
             payment_method,
+            effective_tax_mode,
             driver:drivers (
               movil_number
             )
@@ -220,6 +222,7 @@ export async function getPendingStatementData(
         total_fare: r.total_fare,
         status: r.status,
         payment_method: r.payment_method,
+        effective_tax_mode: r.effective_tax_mode ?? null,
         created_at: r.created_at,
       };
     });

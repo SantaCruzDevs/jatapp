@@ -1,34 +1,125 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-10T01:35:00-04:00`
-- **Hash completo de `HEAD`:** `ec086565e704baa345fa40a41db197e29dddeb1a`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `ec08656`, con corrección local de proyecciones `corporate-rides.ts` pendiente de commit/push)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`) + Vercel Preview (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app`, `dpl_4Gn5Z2bk2zQbuMTpyvyHYJuH2Pfd` `Ready`)
+- **Última actualización:** `2026-12-14T13:30:00-04:00`
+- **Hash completo de `HEAD`:** `20ca449c839e8926888c7ce5fb6b44f350f47b1e`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `20ca449c839e8926888c7ce5fb6b44f350f47b1e`, cambios locales de P0-01.1 + P0-04 sin commit)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, `73/73` migraciones hasta `20261210000003`) + Vercel Preview (`dpl_FS2QfBuWedbbWH8MCoWkbWJ61Uns` `Ready`); `20261214000001` (P0-01.1) y `20261214000002` (P0-04) implementadas y validadas **exclusivamente en local (NO aplicadas en Staging/Producción)**.
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
 
 ## 1. Estado Actual Consolidado
 
-> **RESUMEN VIGENTE (`2026-12-10` — BLOCK 4B + QA E2E 4B-4D + Corrección local de proyecciones):**
+> **RESUMEN VIGENTE (`2026-12-14` — Implementación Local P0-01.1 y P0-04 completada y validada):**
+> - **HECHOS CONFIRMADOS (LOCAL — sin commit ni push, Staging/Producción intactos):**
+>   - **P0-01.1 (Resolución fiscal bitemporal y FIFO multi-régimen):**
+>     - Migración `20261214000001_p0_01_1_effective_tax_mode_fifo.sql` + rollback exacto a `20261210000003`: `register_company_payment_atomic()` resuelve `rides.effective_tax_mode` con fallback bitemporal determinístico en `company_tax_mode_history` (`valid_from`, `valid_to`, `recorded_at`, `event_sequence`, cutoff) → `companies.tax_mode` → `SIN_FACTURA`, y mantiene acumuladores FIFO independientes por régimen en orden global `created_at ASC, id ASC`.
+>     - TypeScript alineado: `lib/reports/dashboard-kpis.ts` (`CorporateRideInput.effective_tax_mode`, `computeCompanyConsolidatedMetrics`, `buildCompanyIndicatorDetails`), `lib/services/company-account.ts` y `lib/services/statement-pdf.ts`.
+>   - **P0-04 (Cierre Global mensual — impuesto acumulado, ajustes y sobrepagos):**
+>     - Migración `20261214000002_p0_04_global_closing_tax_and_overpayments.sql` + rollback exacto a `20261124000002`: columnas aditivas `period_corporate_tax` y `unreconciled_overpayments` (`DEFAULT 0.00`) en `period_closing_snapshots`, actualización de `_compute_monthly_closing_cut()` y `execute_monthly_closing_atomic()` con delta fiscal marginal acumulado por `(company_id, resolved_tax_mode)`, signo `-ABS` para `credit_discount` y `+ABS` para `charge_increase`, inclusión de `confirmed` + `unreconciled_overpayment` usando `applied_amount` para `closing_receivables >= 0`, `amount` para `period_corporate_payments`, y `overpayment_amount` como fuente única no duplicada para `unreconciled_overpayments >= 0`.
+>     - TypeScript alineado: `lib/reports/dashboard-kpis.ts` (`GlobalClosingSnapshotSummary`) y `lib/services/global-closing.ts` (`mapRawSnapshot`).
+>   - **Validaciones locales ejecutadas tras edición:**
+>     - `test_p0_01_1_effective_tax_mode_fifo.mjs`: `P0011_EXIT=0` (`PG17 PASS`, igualdad exacta SQL/TS, fallback bitemporal, concurrencia, idempotencia, invariancia 80/20 y rollback exacto).
+>     - `test_p0_04_global_closing_tax_and_overpayments.mjs`: `P004_EXIT=0` (`PG17 PASS`, delta `10.04` multi-mes, transición `SIN_FACTURA → EFECTIVA_14_94`, `credit_discount`/`charge_increase`, separación `closing_receivables=69.98` vs `unreconciled_overpayments=27.31`, coincidencia exacta con P0-01.1, invariancia 80/20 y rollback exacto).
+>     - `test_p0_01_company_payment_tax_mode.mjs`: `P001_EXIT=0`.
+>     - `test_p0_01_dashboard_kpis_fifo.mjs`: `UNIT_EXIT=0`.
+>     - `tsc --noEmit`: `TSC_EXIT=0`; `eslint .`: `LINT_EXIT=0` (`0` errores, `5` warnings preexistentes); `next build`: `BUILD_EXIT=0` (`35/35`); `git diff --check`: `DIFF_CHECK_EXIT=0`; `apps/jat-demo`: intacto.
+> - **PRÓXIMO PASO:**
+>   - Revisión del usuario para autorizar respaldo/despliegue controlado de `20261214000001` (P0-01.1) y `20261214000002` (P0-04) en Staging y publicación en `origin/staging` (más la inspección visual pendiente de P0-01 en sesión `ADMIN`/`SUPERADMIN` y `P0-02`/`P0-03`/`P0-05`).
+>
+> **HISTORIAL PREVIO (`2026-12-14` — Cierre P0-01: `register_company_payment_atomic` con `tax_mode` y FIFO acumulado en Staging):**
+> - **HECHOS CONFIRMADOS (P0-01 — `20ca449`):**
+>   - **Implementación y publicación completadas:** Commit exclusivo `20ca449c839e8926888c7ce5fb6b44f350f47b1e` (`fix(finance): align corporate payment tax and FIFO reporting`, 5 archivos) publicado en `origin/staging` y desplegado en Vercel Preview (`dpl_FS2QfBuWedbbWH8MCoWkbWJ61Uns`, `Ready`, `0` errores de build, `35/35` páginas).
+>   - **Migración aplicada y reparada en Staging (`sfasatzcowqwrtgsbagh`):** `20261210000003_p0_01_register_company_payment_tax_mode.sql` (SHA-256: `09289AF827EAA9B694E55101A2E2ACF7623C295A19D9607E1723993716072FA7`), aplicada vía `DATABASE_URL` directo y registrada como `applied` mediante `supabase migration repair --status applied` (`73/73` migraciones totales, `RPC_MD5=bf404517c016d3dfd66a67308b8c9b0c` sin reejecución de SQL). Respaldo previo completo en `scratch/backups/staging_pre_p0_01_20261210.dump` (SHA-256: `E381E3002A79D85EFDA16B72C937813B29D3B246A99FAC513794235A1A8E174C`) + definición previa `staging_pre_p0_01_register_company_payment_atomic.sql` (SHA-256: `14C411F14A013355FBBE2BACC906EA1C9B413394008AF85D6AFFAC3BDA6FFD50`) y rollback exacto (`rollback/20261210000003_..._rollback.sql`, SHA-256: `D156D6FB2F6231D462DC072D46F190FDDF2DAE94801726823E668D80986B696A`).
+>   - **QA financiero, concurrencia, idempotencia e invariancia 80/20 (Staging):**
+>     - Escenarios controlados en `BEGIN; ... ROLLBACK;` (`SIN_FACTURA`, `IVA_13`, `EFECTIVA_14_94`, exclusión Cash/QR, parciales + nueva carrera post-parcial + sucesivo, `voided` + repago, idempotencia + `23505`, invariancia `driver_settlements`): `QA_EXIT=0`, `POST_ROLLBACK|3|1|0|0|0.00|0|0|0|0`.
+>     - QA multi-sesión paralelo + liquidaciones sintéticas (`Promise.all`, 2 sesiones `113.00`): `applied=113.00`, `overpayment=113.00`, imputación FIFO exacta (`56.50` + `56.50`), idempotencia + `23505` OK, snapshot `driver_settlements` / `driver_settlement_items` idéntico (`final_net_balance=80.00`), limpieza FK completa y verificación `ZERO_CHECK|0|0|0|0|0|0|0|0|0|3|1|0|0` (`PHASE_B_EXIT=0`).
+>   - **Pruebas locales P0-01 (`20ca449`):** `test_p0_01_company_payment_tax_mode.mjs` (`PG17_EXIT=0`, incluye 1/10/20/100 carreras y desempate UUID), `test_p0_01_dashboard_kpis_fifo.mjs` (`UNIT_EXIT=0`, incluye `buildCompanyIndicatorDetails()` por carrera y orden lexicográfico), `tsc --noEmit` (`TSC_EXIT=0`), `eslint` (`LINT_EXIT=0`, `5` warnings preexistentes), `next build` (`BUILD_EXIT=0`, `35/35`), `git diff --check` (`DIFF_CHECK_EXIT=0`), `apps/jat-demo` intacto.
+>   - **Verificación Vercel Preview (`dpl_FS2QfBuWedbbWH8MCoWkbWJ61Uns`):** Alias Staging activo (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`), conectado a Supabase Staging (`sfasatzcowqwrtgsbagh`), `0` solicitudes hacia Producción (`kttrzfwgccsukwkgogox`), `0` errores HTTP `500`, `0` errores JS (solo `404` en `/favicon.ico`).
+> - **VALIDACIÓN VISUAL PENDIENTE (EXPRESAMENTE DOCUMENTADA):**
+>   - La inspección visual de los indicadores financieros desde una sesión `ADMIN`/`SUPERADMIN` (p. ej. `/admin/companies/[id]/account` o `/reports`) **todavía está pendiente** (la sesión verificada en Chrome fue `CLIENT_USER / REQUESTER`, que no muestra saldos contables ni tuvo carreras registradas).
+> - **PRÓXIMO PASO:**
+>   - Revisión y autorización para implementar **P0-04 (`_compute_monthly_closing_cut`)** tras auditoría técnica, además de completar las correcciones P0 pendientes (`P0-02` `create_company_settlement_atomic`, `P0-03` `savePeriodClosing`, `P0-05` `void_company_payment_atomic`) y **Bloque 2 — API de Autenticación Móvil (`D-055`)**.
+>
+> **HISTORIAL PREVIO (`2026-12-10` — Cierre BLOQUE 1: Hardening de Identidad y Autorización `A1–A7` en Staging):**
+> - **HECHOS CONFIRMADOS (BLOQUE 1 — `5affb3d`):**
+>   - **Implementación y publicación completadas:** Commit `5affb3dbd12357aec20023330dab393df3a13105` (`feat(security): harden identity and authorization (block 1)`, 14 archivos) publicado en `origin/staging` y desplegado en Vercel Preview (`dpl_F5dYoCwN9qFR8tFzfWbfPZGckppA`, `Ready`).
+>   - **Migración aplicada en Staging (`sfasatzcowqwrtgsbagh`):** `20261210000002_block1_identity_hardening.sql` (SHA-256: `16C18D97F3FA11E8DE9C58C2E8815D4E001222BCB6FBF7564F093A3F74AD1AB2`, `72/72` migraciones totales) + backup previo en scratch y rollback exacto (`20261210000002_block1_identity_hardening_rollback.sql`, SHA-256: `757AE83A175E1B0468D4F6DD46A2BB67E2A9DA0C556E7F5A7D0EE35E196380A6`).
+>   - **Evidencias por tipo de prueba:**
+>     - *HTTP real en Vercel Preview (`dpl_F5dYoCwN9qFR8tFzfWbfPZGckppA` -> `sfasatzcowqwrtgsbagh.supabase.co`):*
+>       - `CLIENT_USER` (`admin@baneco.bo`): `GET /api/admin/settings` → `403`.
+>       - `SUPERADMIN` (`murichi@gmail.com`): `GET /api/admin/settings` → `200`; `POST /api/admin/settings` (payload inválido inocuo) → `400` (supera guardia `403` sin mutar); `POST /api/companies/send-liquidation-email` y `send-statement-email` (UUID inexistente) → `404` (superan guardia sin enviar correos); `/admin/settings` y `/operations` → `200`, `0` errores JS.
+>       - `CLIENT_USER / REQUESTER` (`solifarma1@farmacorp.bo`): `POST /api/companies/send-liquidation-email` → `403`; `POST /api/companies/send-statement-email` → `403`.
+>     - *Integración DB Staging (`BEGIN; ... ROLLBACK;` en `sfasatzcowqwrtgsbagh`):* Primer intento falló con código `1` (`permission denied for table users` / `requester_company` NOT NULL en el bloque de prueba); segundo intento **`STAGING_QA_DB_FULL_PASS`**: `A1` (`DRIVER` `UPDATE` directo `0` filas, `set_driver_availability_atomic` `'offline'`/`'available'` ok, `'baja'` rechazado), `A2` (`DRIVER` `0` `pending`, Central `1` `pending` + `assign_ride_driver_atomic` ok), `A7` (los 5 roles internos `DRIVER`, `OPERATOR`, `SUPERVISOR`, `ADMIN`, `SUPERADMIN` rechazados sin mutar perfil ni invitación).
+>     - *Integración PG17 local (`test_block1_identity_hardening_db.mjs`):* `TB1_DB_EXIT=0` (incluye concurrencia dual `assign->avail` & `avail->assign` con `0` deadlocks y rollback exacto `A7` verificado por `pg_get_functiondef`).
+>     - *Unitaria/mock y Estática (`test_block1_identity_hardening_api.mjs`, `tsc`, `lint`, `build`, `diff --check`):* `TB1_API_EXIT=0` (`A4`, `A5` `0` fallbacks `user_metadata.role`, `A6` fail-closed `iat=null`/`503`), `TSC_EXIT=0`, `LINT_EXIT=0` (`5` warnings preexistentes), `BUILD_EXIT=0` (`35/35`).
+> - **COBERTURA DE QA HTTP PENDIENTE (sin reabrir implementación):**
+>   1. `DRIVER` rechazado (`403`) por HTTP real en `GET /api/admin/settings`.
+>   2. `PRIMARY_ADMIN` autorizado por HTTP real en endpoints financieros (`send-liquidation-email` / `send-statement-email`, cuando exista prueba controlada).
+>   3. Casos de sesión `A6` no cubiertos por HTTP real (`iat` nulo, token anterior a `token_valid_after`, error temporal BD `503` — validados hoy por prueba unitaria/estática).
+> - **CHECKLIST DE ESTADO Y PROGRESO:**
+>   - *Completado y verificado en Staging:* `BLOCK 4A-1`..`4A-5`, `BLOCK 4B-1`..`4B-4D`, `BLOCK 4E-1`..`4E-4`, `BLOQUE 1` (`A1–A7`, `5affb3d`).
+>   - *Auditorías de referencia vigentes:* `PILOT READINESS AUDIT` (`NO-GO` preliminar hasta completar Android Driver + correcciones financieras P0) e `IDENTITY & AUTHORIZATION AUDIT` (`D-054`, `D-055`, `D-056`).
+>   - *Pendiente de implementación:* **Bloque 2 — API de Autenticación Móvil (`D-055`)**, correcciones financieras P0 (`register_company_payment_atomic` con `tax_mode`, `create_company_settlement_atomic`, `void_company_payment_atomic`), FCM + Flutter `DRIVER` (`D-056`).
+>   - *Bloqueado por dependencias:* promoción a Producción (`.temp/project-ref` apunta a `kttrzfwgccsukwkgogox`, prohibido `supabase db push` sin autorización expresa).
+> - **PRÓXIMO PASO RECOMENDADO:**
+>   - Iniciar **Bloque 2 — Diseño/Implementación de API de Autenticación Móvil (`POST /api/auth/mobile/login` + `force-password-change` Bearer)** conforme a `D-055` (o ejecutar antes las correcciones financieras P0 si se priorizan sobre móvil).
+>
+> **HISTORIAL PREVIO (`2026-12-10` — Cierre BLOCK 4E):**
+> - **HECHOS CONFIRMADOS (BLOCK 4E):**
+>   - **Implementación completada y publicada:** Commit `3892d862399ff8190625cf6f95fb59d5e6056e3f` (`feat(company): complete corporate user management block 4E`, 14 archivos) publicado en `origin/staging` y desplegado en Vercel Preview (`dpl_Erweuvv9QrPh5uGa1LTQCnxNnrxZ`, `Ready`).
+>   - **Alcance implementado (`4E-1`, `4E-2`, `4E-3`):** edición de `REQUESTER` por `PRIMARY_ADMIN` (nombre y teléfono editables, correo solo lectura, asignación múltiple de sucursales activas preservando historial de revocaciones, activación/desactivación aislada), invitaciones con `invited_full_name` e `invited_phone` opcionales (TTL `72h`), etiquetas centralizadas en español (`lib/i18n/corporate-labels.ts`), restricciones de administración para `REQUESTER` y aislamiento multitenant.
+>   - **Base de datos Staging (`sfasatzcowqwrtgsbagh`):** Migración `20261210000001_block4e_1_corporate_users_management.sql` (SHA-256: `480B1801F680EBD75356F69C74DDE483F4DED31FF931FC5EBA414B6241C3793E`) + rollback local aplicada y registrada en `supabase_migrations.schema_migrations`. RPC nuevo `update_company_requester_atomic(uuid,text,text,uuid[],boolean,text)` y RPCs extendidos `get_company_users_and_invitations_atomic()`, `create_company_invitation_atomic(text,text,uuid[],text,text)` y `accept_company_invitation_atomic(text)` verificados (`SECURITY DEFINER`, `search_path` fijo, `EXECUTE` solo `authenticated`). Políticas RLS sin modificaciones (`13` políticas intactas).
+>   - **Validación técnica (`3892d86`):** `test_block4e_1_corporate_users_db.mjs` (`12/12 PASS` PG17 + rollback), `test_block4e_2_corporate_users_api.mjs` (`PASS`), `test_block4e_3_corporate_users_ui.mjs` (`PASS`), `pnpm exec tsc --noEmit` (`0` errores), `pnpm lint` (`0` errores, `5` warnings preexistentes fuera del portal), `pnpm build` (`PASS`, `35/35` páginas), `git diff --check` (`PASS`), Staging RPC E2E (`STAGING_RPC_E2E_PASS`), `apps/jat-demo` sin modificaciones.
+>   - **QA visual final en Vercel Preview (`dpl_Erweuvv9QrPh5uGa1LTQCnxNnrxZ`):**
+>     - `admin@farmacorp.bo` (`PRIMARY_ADMIN`): `PASS` (listado, invitación sin envío, edición, desactivación/reactivación y restauración exacta de datos iniciales).
+>     - `solifarma1@farmacorp.bo` (`REQUESTER`): `PASS` (`7/7` pruebas: menú restringido, redirección server-side desde `/company/users`, `/company/tickets` y `/company/reports` hacia `/company/account`, historial aislado, formulario de nueva carrera).
+>     - `admin@baneco.bo` (`PRIMARY_ADMIN`): `PASS` (aislamiento total frente a Farmacorp, listado/edición/invitación exclusivos de Baneco).
+>     - `0` defectos funcionales, `0` defectos de permisos/aislamiento, `0` errores HTTP `4xx`/`5xx` inesperados, `0` errores JS; invitaciones reales no enviadas; Producción no consultada ni modificada.
+>   - **Observaciones visuales pendientes (deuda independiente, sin reabrir BLOCK 4E):**
+>     1. `/company/account`: muestra valores técnicos crudos como `ACTIVE`, `IVA_13` y `SIN_FACTURA`.
+>     2. `/company/rides/new`: numeración de secciones salta del `3` al `5`.
+> - **CHECKLIST DE ESTADO Y PROGRESO:**
+>   - *Completado y verificado en Staging:* `BLOCK 4A-1`..`4A-5` (`D-052`), `BLOCK 4B-1`..`4B-4D` (`b047457`), `BLOCK 4E-1`..`4E-4` (`3892d86`).
+>   - *Bloqueado por dependencias:* promoción a Producción (`.temp/project-ref` apunta a `kttrzfwgccsukwkgogox`, prohibido `supabase db push` sin autorización expresa y auditoría previa).
+>   - *Fuera de alcance / no planificado:* modificación o eliminación de `apps/jat-demo` (`D-030`).
+> - **PRÓXIMO FRENTE DE TRABAJO (SOLO AUDITORÍA INICIAL):**
+>   - **JATapp — Mapas, geocodificación y cálculo de carreras.**
+>   - El siguiente chat debe comenzar con una **auditoría técnica de solo lectura** del estado actual (sin modificar código, crear migraciones ni realizar escrituras remotas):
+>     - Identificar lógica de cálculo de tarifas existente, `company_destinations`, tarifas por empresa y herencia matriz/sucursales.
+>     - Identificar APIs, RPCs y servicios existentes, e integraciones actuales de mapas o geocodificación.
+>     - Evaluar proveedores y costos para Santa Cruz, Bolivia.
+>     - Mantener la cotización manual de Central como alternativa cuando no se pueda calcular ruta o tarifa.
+>     - Diseñar una lógica de cálculo centralizada y reutilizable por la web y la futura aplicación Flutter.
+>     - Confirmar vigencia y estado de implementación de la fórmula de referencia documentada `MAX(8, 8 + MAX(0, distance_km - 2) * 0.40)` en decisiones y código antes de proponer cambios.
+>
+> **HISTORIAL PREVIO (`2026-12-10` — Cierre BLOCK 4B-4D + `b047457`):**
+> - `BLOCK 4B` (`4B-1`, `4B-1.1`, `4B-2`, `4B-3`) completado al **100% en Staging** (`20261209000005`, `ec08656`, `b047457`, `dpl_A6PwKyTzSPQUDGsYPBy2rj17buqn`).
+> - QA E2E Chrome `3/3` perfiles (`4B-4D`) + verificación post-push `b047457` (`8/8 PASS` en `GET /api/company/rides`).
 > - **HECHOS CONFIRMADOS:**
->   - `BLOCK 4B` (`4B-1`, `4B-1.1`, `4B-2`, `4B-3`) implementado, migrado en Staging (`20261209000005_block4b_1_rides_history_indexes.sql` aplicada y verificada en `sfasatzcowqwrtgsbagh`) y desplegado en `origin/staging` (`ec086565e704baa345fa40a41db197e29dddeb1a`, Vercel `dpl_4Gn5Z2bk2zQbuMTpyvyHYJuH2Pfd` `Ready`).
+>   - `BLOCK 4B` (`4B-1`, `4B-1.1`, `4B-2`, `4B-3`) completado al **100% en Staging** (`20261209000005_block4b_1_rides_history_indexes.sql` aplicada y verificada en `sfasatzcowqwrtgsbagh`; commit inicial `ec086565e704baa345fa40a41db197e29dddeb1a`).
 >   - **QA E2E en Chrome Staging (`4B-4D`, solo lectura):**
->     - `PRIMARY_ADMIN` Baneco (`admin@baneco.bo`): `6 PASS`, `1 NO_DATA` (`/company/rides/[id]/ticket`, sin carreras de Baneco en Staging), sin errores funcionales inesperados.
->     - `PRIMARY_ADMIN` Farmacorp (`admin@farmacorp.bo`): `7 PASS` (`/company/account`, `/company/rides` con `TK-2612-000001`, `/company/users`, `/company/tickets`, `/company/reports`, `/company/rides/new` sin envío y `/company/rides/e102160b-cbf3-4f5b-981c-4e725e80ec80/ticket` + `@media print`), aislamiento multitenant confirmado.
->     - `REQUESTER` Farmacorp (`solifarma1@farmacorp.bo`): `8 PASS` (menú limitado a `Mi Cuenta`, `Solicitar Carrera`, `Historial de Carreras`; `/company/rides` `Todas (0)` aislado sin `TK-2612-000001`; redirección servidor de `/company/users`, `/company/tickets`, `/company/reports` → `/company/account`; HTTP `404` en `/company/rides/e102160b-cbf3-4f5b-981c-4e725e80ec80/ticket`).
->   - **Hallazgo y corrección local (`Corporate Ride Projections`):**
->     - Durante el QA de `admin@farmacorp.bo` se detectó que `GET /api/company/rides` devolvía `settlement_id: null` e `is_settled: false` por usar `select('*')` sobre `public.rides`.
->     - Se reemplazó `select('*')` por `CORPORATE_RIDE_SELECT` (`27` columnas explícitas) y `CorporateRideProjection` en `getCompanyRides()`, `getCorporateRideDigitalTicket()` y `createCorporateRide()` (`apps/jat-app/lib/services/corporate-rides.ts` y `apps/jat-app/components/corporate/CorporateRideRequestForm.tsx`), excluyendo `settlement_id`, `is_settled`, `fare_confirmed_by`, `fare_confirmed_at`, `effective_tax_mode`, `created_by` y `cancelled_by` (pendiente de commit, push y re-verificación en Vercel Preview).
-> - **EVIDENCIA LOCAL POST-CORRECCIÓN:**
->   - `test_block4b_1_rides_filters_and_isolation.mjs`: `PASS` (incluye verificación PG17 de proyección JSON sin columnas internas).
->   - `test_block4b_2_corporate_ride_ticket.mjs`: `PASS`.
->   - `test_block4b_3_requester_restrictions.mjs`: `PASS`.
+>     - `PRIMARY_ADMIN` Baneco (`admin@baneco.bo`): `6 PASS`, `1 NO_DATA` (`/company/rides/[id]/ticket`, sin carreras de Baneco en Staging; no es fallo), sin errores funcionales inesperados.
+>     - `PRIMARY_ADMIN` Farmacorp (`admin@farmacorp.bo`): `7 PASS` (`TK-2612-000001` validada, comprobante digital e impresión `@media print` verificados, aislamiento multitenant confirmado).
+>     - `REQUESTER` Farmacorp (`solifarma1@farmacorp.bo`): `8 PASS` (menú restringido, historial aislado sin `TK-2612-000001`, `/company/users`, `/company/tickets` y `/company/reports` redirigen a `/company/account`, HTTP `404` en `/company/rides/e102160b-cbf3-4f5b-981c-4e725e80ec80/ticket`).
+>   - **Corrección `Corporate Ride Projections` (100% validada en Preview):**
+>     - Commit `b047457e02cb881a7ef99d11b2a20ba0942e3140` (`fix(company): restrict corporate ride data projections`) publicado en `origin/staging` y desplegado en Vercel Preview (`dpl_A6PwKyTzSPQUDGsYPBy2rj17buqn`, `Ready`).
+>     - Se reemplazó `select('*')` por `CORPORATE_RIDE_PUBLIC_COLUMNS` / `CORPORATE_RIDE_SELECT` (`27` columnas explícitas) y `CorporateRideProjection` en `getCompanyRides()`, `getCorporateRideDigitalTicket()` y `createCorporateRide()`, preservando `Ride` y sin modificar RLS ni crear migraciones.
+>     - Verificación post-push en `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/` (`admin@farmacorp.bo`, `8 PASS`): `GET /api/company/rides` (`HTTP 200`) devuelve exactamente las `27` columnas + `driver`, `corporate_ticket` y `operational_unit_type`, con ausencia comprobada de `settlement_id`, `is_settled`, `fare_confirmed_by`, `fare_confirmed_at`, `effective_tax_mode`, `created_by` y `cancelled_by`; `TK-2612-000001`, filtros, búsqueda y comprobante digital (`HTTP 200`) operando con `0` errores JS y `0` errores HTTP inesperados.
+>   - **Estado Git:** `DECISIONS.md` quedó fuera del commit, no se crearon decisiones `D-0xx`, `apps/jat-demo` intacta y cambios ajenos preexistentes sin incorporar.
+> - **EVIDENCIA LOCAL (`b047457`):**
+>   - `test_block4b_1_rides_filters_and_isolation.mjs`: `PASS`
+>   - `test_block4b_2_corporate_ride_ticket.mjs`: `PASS`
+>   - `test_block4b_3_requester_restrictions.mjs`: `PASS`
 >   - `pnpm exec tsc --noEmit` (`0` errores), `pnpm lint` (`0` errores, `5` warnings preexistentes), `pnpm build` (`35/35` páginas), `git diff --check` (`PASS`).
-> - **PENDIENTES:**
->   - Commit y push selectivo de la corrección de proyecciones en `staging` + re-verificación en Vercel Preview (`GET /api/company/rides` sin `settlement_id`/`is_settled`).
->   - Nota operativa: `apps/jat-app/supabase/.temp/project-ref` continúa apuntando a Producción (`kttrzfwgccsukwkgogox`); prohibido usar `supabase db push`.
->   - Auditoría independiente del módulo financiero, brechas funcionales en `/company/users` (edición, activación/desactivación, gestión de sucursales), pruebas de escritura QA y promoción a Producción.
+> - **CHECKLIST DE ESTADO Y PROGRESO:**
+>   - *Completado y verificado:* `BLOCK 4A-1`..`4A-5` (`D-052`), `BLOCK 4B-1`..`4B-4D` (100% Staging) y corrección `Corporate Ride Projections` (`b047457`, 100% Preview).
+>   - *Implementado pendiente de validación:* `Block 1` (`e795b21`) y `Block 2` (`da00f1d`) validados localmente (su estado en Producción sigue sin aplicar).
+>   - *Pendiente de implementación:* brechas funcionales en `/company/users` (edición, activación/desactivación, gestión de sucursales), módulo financiero/reportes detallados, motor geográfico/tarifario y asignación automática.
+>   - *Bloqueado por dependencias:* promoción a Producción (pendiente de auditoría previa y autorización expresa; `.temp/project-ref` apunta a `kttrzfwgccsukwkgogox`, prohibido `supabase db push`).
+>   - *Fuera de alcance / no planificado:* modificación o eliminación de `apps/jat-demo` (`D-030`).
+> - **PRÓXIMA FASE PROPUESTA (sin autorización de despliegue):**
+>   - **BLOCK 5 — AUDITORÍA DE PREPARACIÓN PARA PRODUCCIÓN** (solo lectura inicial: inventario de módulos, comparación Staging vs Producción, migraciones, RLS/permisos, variables/secretos, dependencias externas, Vercel, backup/rollback, smoke tests y criterios de publicación).
 >
 > *(Los puntos numerados abajo conservan íntegramente el registro cronológico histórico de sesiones anteriores).*
 

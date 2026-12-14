@@ -182,7 +182,7 @@ export async function getCompanyAccountSummary(
     fetchPaginatedRows<CorporateRideInput>(async (from, to) => {
       const res = await supabase
         .from('rides')
-        .select('id, total_fare, status, payment_method, created_at')
+        .select('id, total_fare, status, payment_method, effective_tax_mode, created_at')
         .eq('company_id', companyId)
         .eq('status', 'completed')
         .eq('payment_method', 'Ticket')
@@ -276,6 +276,7 @@ export async function getCompanyAccountIndicatorDetails(
     total_fare: number | string | null;
     status: string;
     payment_method: string;
+    effective_tax_mode?: CompanyTaxMode | null;
     created_at: string;
     driver?: { movil_number?: number } | { movil_number?: number }[] | null;
   }
@@ -293,6 +294,7 @@ export async function getCompanyAccountIndicatorDetails(
           total_fare,
           status,
           payment_method,
+          effective_tax_mode,
           created_at,
           driver:drivers (
             movil_number
@@ -373,6 +375,7 @@ export async function getCompanyAccountIndicatorDetails(
       total_fare: r.total_fare,
       status: r.status,
       payment_method: r.payment_method,
+      effective_tax_mode: r.effective_tax_mode ?? null,
       created_at: r.created_at,
     };
   });
