@@ -1343,27 +1343,25 @@ export function buildCompanyIndicatorDetails(
 
   const completedRides = [...ticketRides]
     .filter((r) => (!r.status || r.status === 'completed') && (!r.payment_method || r.payment_method.toLowerCase() === 'ticket'))
-    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    .sort((a, b) => {
+      const tDiff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      if (tDiff !== 0) return tDiff;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
 
+  let runningBase = 0;
   let runningWithTax = 0;
-  const billedCharges: BilledChargeDetailItem[] = completedRides.map((r, idx) => {
+  const billedCharges: BilledChargeDetailItem[] = completedRides.map((r) => {
     const baseAmount = round2(Number(r.total_fare || 0));
-    let taxAmount = round2(baseAmount * taxRate);
-    let totalWithTax = round2(baseAmount + taxAmount);
-
-    // Penny reconciliation on final item so sum(total_with_tax) === metrics.total_billed
-    if (idx === completedRides.length - 1) {
-      const residual = round2(metrics.total_billed - (runningWithTax + totalWithTax));
-      if (Math.abs(residual) > 0 && Math.abs(residual) <= 0.05) {
-        taxAmount = round2(taxAmount + residual);
-        totalWithTax = round2(baseAmount + taxAmount);
-      }
-    }
+    runningBase = round2(runningBase + baseAmount);
+    const targetCumWithTax = round2(runningBase + round2(runningBase * taxRate));
+    const totalWithTax = Math.max(0, round2(targetCumWithTax - runningWithTax));
+    const taxAmount = round2(totalWithTax - baseAmount);
     runningWithTax = round2(runningWithTax + totalWithTax);
 
     const allocatedBase = allocByRide.get(r.id) || 0;
     let paymentStatus: 'PAGADO' | 'PARCIAL' | 'PENDIENTE' = 'PENDIENTE';
-    if (allocatedBase >= baseAmount - 0.009) paymentStatus = 'PAGADO';
+    if (allocatedBase >= totalWithTax - 0.009) paymentStatus = 'PAGADO';
     else if (allocatedBase > 0.009) paymentStatus = 'PARCIAL';
 
     return {
