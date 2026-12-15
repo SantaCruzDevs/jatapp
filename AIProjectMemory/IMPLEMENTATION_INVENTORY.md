@@ -1,9 +1,13 @@
 # IMPLEMENTATION_INVENTORY.md — Inventario Verificado de Implementaciones (JATapp)
 
-> **Regla permanente (Implementation Discovery Protocol — IDP):** Antes de diseñar o proponer cambios en cualquier módulo, consultar este inventario y verificar directamente el código, migraciones, RPCs, triggers y pruebas vigentes. Los estados permitidos son exclusivamente: `IMPLEMENTED`, `PARTIAL`, `MISSING`, `NEEDS_FIX`, `NEEDS_VALIDATION`, `DEPRECATED`.
+> **Regla permanente (Implementation Discovery Protocol — IDP & Actualización Continua):**
+> - **Antes de cualquier nueva funcionalidad:** (1) Ejecutar `BRAIN_BOOT`; (2) Leer este inventario; (3) Identificar decisiones aplicables; (4) Identificar componentes reutilizables; (5) Consultar hallazgos y evidencias existentes (`ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md`, etc.); (6) Verificar únicamente los componentes afectados; (7) Identificar cambios de esquema o contratos; (8) Realizar análisis incremental de impacto; (9) Actualizar ProjectBrain tras implementar y validar.
+> - **Cuándo repetir auditoría completa:** Solo ante cambios mayores de arquitectura, migración de infraestructura, inconsistencias código vs ambiente desplegado, incidentes de seguridad, pérdida de confiabilidad de evidencias o cambios transversales multi-módulo.
+> - **Regla de Actualización Continua:** Toda implementación autorizada debe registrar qué se implementó, reutilizó y cambió, migraciones aplicadas, pruebas ejecutadas, ambiente verificado, hallazgos cerrados, pendientes y nuevas decisiones aprobadas. **Prohibido marcar un componente como `IMPLEMENTED` sin evidencia de validación acorde a su alcance.**
+> - **Clasificación:** Estados: `IMPLEMENTED`, `PARTIAL`, `MISSING`, `NEEDS_FIX`, `NEEDS_VALIDATION`, `DEPRECATED`. Niveles de evidencia: `LOCAL_CODE_VERIFIED`, `STAGING_VERIFIED`, `PRODUCTION_VERIFIED`, `DESIGN_PROPOSAL`, `NOT_VERIFIED`.
 
-- **Última actualización:** `2026-12-14` (`P0-05: IMPLEMENTED — VALIDATED LOCALLY — NOT DEPLOYED`)
-- **HEAD de referencia:** `165f67a0685483e9cdfb675add73466225c560a8` (`staging`, más cambios locales P0-05 sin commit)
+- **Última actualización:** `2026-12-15` (`P0-05 cerrado en Staging; FASE 02 Core + Onboarding Discovery consolidado`)
+- **HEAD de referencia:** `e744ff56b5e61a7acbabcaba537a65cf2653df45` (`staging`)
 
 ---
 
@@ -57,9 +61,22 @@
 
 ---
 
-## 6. Módulos Futuros / Fuera de Alcance Inmediato
+## 6. Android Driver Core, Driver Onboarding y Verificación Staging (`D-055`, `D-056`, `D-060`)
 
-| Funcionalidad | Estado | Referencias / Diseño | Dependencias | Estado de Validación | Notas |
-| :--- | :---: | :--- | :--- | :--- | :--- |
-| **API de Autenticación Móvil (`Bloque 2`, `D-055`)** | `MISSING` | `D-055` en `DECISIONS.md` | `BLOQUE 1` (`A1–A7`) | Solo diseño aprobado | Siguiente frente tras `P0-05`/`P0-02`. |
-| **Mapas, geocodificación y cálculo geográfico de tarifas** | `MISSING` | Auditorías previas en `ROADMAP.md` | — | Fuera de alcance de primera entrega comercial | Segunda fase comercial. |
+> **Documento técnico consolidado:** [ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md](ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md)
+> **Estado de verificación por ambiente:** `LOCAL_CODE_VERIFIED` · `STAGING_CATALOG_VERIFICATION = PREPARED` · `STAGING_EXECUTION = PENDING` · `PRODUCTION_VERIFICATION = NOT_PERFORMED`
+> **Arquitectura objetivo:** `Flutter (UI/sesión segura)` → `Supabase Auth (identidad/sesiones)` + `Next.js (BFF/servidor/FCM)` → `PostgreSQL RLS + Privilegios SQL + RPC + Triggers` + `Supabase Realtime` + `FCM (solo notificaciones de asignación)`. Prohibido `SUPABASE_SERVICE_ROLE_KEY` o lógica financiera duplicada en Flutter.
+
+| Funcionalidad / Hallazgo | Estado | Evidencia / Ambiente | Archivos / RPCs / Diseño | Dependencias / Próxima Acción |
+| :--- | :---: | :---: | :--- | :--- |
+| **Disponibilidad del conductor (`set_driver_availability_atomic`)** | `IMPLEMENTED` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V4-02`)* | `20261210000002:21-85`; `lib/services/drivers.ts:72-87` | Reutilizable (`is_active_account()`, `FOR UPDATE`, `baja`/carreras activas). |
+| **Reactivación operativa de conductor (`reactivate_driver` — `FASE 03 BLOQUE A` / `SEC-F02-01`)** | `IMPLEMENTED` *(DB en Staging; `drivers.ts` local)* | `STAGING_VERIFIED` (DB + HTTP `anon`/`service_role`); `LOCAL_CODE_VERIFIED` (`drivers.ts`) | `20261215000001_f03_a_reactivate_driver_hardening.sql` + rollback seguro; `lib/services/drivers.ts:211-234`; `test_f03_a_reactivate_driver_hardening.mjs` | Aplicada en Staging (`78/78`, `proacl` sin `PUBLIC`/`anon`, 7 pruebas SQL `ROLLBACK` `PASS`, HTTP `anon=401`/`service_role=400`, PG17 `PASS`). `drivers.ts` local pendiente de commit/Vercel Preview; Producción intacta. |
+| **RPCs de carrera (`assign_ride_driver_atomic`, `update_ride_status_atomic`, `request_ride_surcharge_atomic`) (`H-D01`)** | `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V4-02/03`)* | `20261009120001:11-164`, `20261125000002:371-603`, `20261029000001:116-254`; `lib/services/rides.ts` | No validan `is_active_account()` ni `token_valid_after` (y 2 usan `COALESCE(..., 'OPERATOR')`). Endurecer en FASE 03 (`D-060`). |
+| **Seguridad `public.profiles` (`H-B01`, `H-B02`, `H-B03`)** | `PARTIAL` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V1-01`, `V3-02/04`, `V4-01`)* | `20261202000001:186-262,426-444` (`protect_profile_security_columns`, `enforce_profile_update_security`) | `email` no existe y 9 cols sensibles protegidas por trigger; `full_name`/`phone`/`avatar_url` editables sin `GRANT UPDATE(col)` explícito. |
+| **Seguridad `public.ride_timeline` (`H-C01`, `H-C02`)** | `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V2-02A`, `V3-01/03`)* | `20261202000002:217-246` (`ride_timeline_insert_policy`); `lib/services/ride-timeline.ts` | `SELECT` aislado, pero `INSERT` directo permitido a `DRIVER` con `actor_id IS NULL`. Restringir a Central en FASE 03 (`D-060`). |
+| **Detalle de carrera y elegibilidad `'Ticket'` (`H-E01`, `H-E02`)** | `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` | `app/(dashboard)/driver/page.tsx:105-131`; `lib/services/tickets.ts:566-590`; `20261014000001:419-485` | `companies`/`customers`/`resolve_effective_company_contract` bloqueadas por RLS para `DRIVER`; `isRideTicketEligible` siempre retorna `false`. Crear RPC booleana `check_ride_ticket_eligible`. |
+| **Resumen efectivo y liquidaciones 80/20 (`H-F01`, `H-F02`, `H-F03`)** | `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V4-04`)* | `lib/services/driver-settlements.ts:516-657`; `20261123000002:260-307`; `20261202000002:132-154` | `driver_settlements`/`items` reutilizables; **`get_driver_cash_summary` no existe en SQL** y cálculo TS difiere en redondeo 80/20. Crear RPC SQL alineada. |
+| **Auth Móvil Dual Transport (`D-055`, `H-A01..04`)** | `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` | `app/api/auth/login/route.ts`, `force-password-change/route.ts`, `lib/auth/require-active-user.ts`, `users/[userId]/route.ts` | Extender `login` a JSON tokens + `Bearer` en `requireActiveApiUser` y `force-password-change` sin `temp_token` ni tabla paralela de sesiones. |
+| **Driver Onboarding: Solicitudes, `movil_number` y Storage privado** | `MISSING` / `NEEDS_FIX` | `LOCAL_CODE_VERIFIED` *(Staging pendiente `V0-02`, `V1-02/03`, `V2-02B`, `V5-01`)* | `20261006000000` (`trg_drivers_assign_movil`, `idx_drivers_active_movil_unique`); `app/api/admin/users/route.ts`; `lib/rbac/user-management.ts` | Falta tabla `driver_onboarding_requests`, unicidad `drivers.profile_id`, adaptar `trg_drivers_assign_movil` para `movil_number` explícito, bucket privado (`driver-onboarding-docs`), auditoría y aprobación `SUPERADMIN/ADMIN/SUPERVISOR` vía BFF+RPC. |
+| **Infraestructura FCM (`H-G01`) y Cliente Flutter (`apps/jat-driver/`)** | `MISSING` | `LOCAL_CODE_VERIFIED` *(entorno Flutter `3.50.3`/API 37 listo)* | Sin archivos FCM ni `.dart`/`pubspec.yaml` en repo | `device_tokens` + envío FCM servidor (`FASE 03`); bootstrap Flutter multiperfil (`FASE 04..07`). |
+| **Mapas, geocodificación y cálculo geográfico** | `MISSING` | `DESIGN_PROPOSAL` *(fuera de v1)* | Auditorías previas en `ROADMAP.md` | Segunda fase comercial. |

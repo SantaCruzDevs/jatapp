@@ -215,7 +215,22 @@ export async function reactivateDriver(driverId: string): Promise<{ data: Driver
     return { data: rpcData as Driver, error: null };
   }
 
-  // 3. Fallback execution if RPC is not deployed yet on remote DB
+  if (rpcErr) {
+    const rpcErrCode = (rpcErr as { code?: string }).code;
+    const isRpcMissing =
+      rpcErrCode === 'PGRST202' ||
+      rpcErrCode === '42883' ||
+      /could not find the function|function .* does not exist/i.test(rpcErr.message || '');
+
+    if (!isRpcMissing) {
+      return {
+        data: null,
+        error: new Error(rpcErr.message || 'No autorizado para reactivar el motoquero.'),
+      };
+    }
+  }
+
+  // 3. Fallback execution ONLY if RPC is not deployed yet on remote DB
   const oldMovil = Number(driver.movil_number);
 
   // Fetch all active drivers (status != 'baja')

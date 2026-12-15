@@ -1,0 +1,154 @@
+# FASE03_REMEDIATION_DESIGN.md
+## Diseño Técnico Definitivo de Remediación — Seguridad, RPC, RLS, Realtime, FCM y Soporte Android Driver
+
+- **Fecha:** `2026-12-15` *(revisado post-design review)*
+- **Base verificada:** Supabase Staging `sfasatzcowqwrtgsbagh` (`STAGING_VERIFICATION_RESULTS_2026-12-15.md`), `SECURITY_DEEP_DIVE_DRIVER_FASE02.md`, `REALTIME_ARCHITECTURE_DISCOVERY.md`
+- **Decisiones respetadas:** `D-055` (Dual Transport), `D-056` (Opción A asignación directa), `D-060` (seguridad PostgreSQL, sin `advance_ride_status`, sin `service_role` ni lógica financiera 80/20 en Flutter), preservación 80/20 y aislamiento `REQUESTER`/`DRIVER`.
+- **Estado:**
+  - **BLOQUE A (`SEC-F02-01`):** **DISEÑADO → IMPLEMENTADO LOCALMENTE → VALIDADO EN PG17 → APLICADO EN STAGING (`2026-12-15`, `78/78`, `STAGING_BLOQUE_A_PARTIAL` por `drivers.ts` local pendiente de deploy Preview)**.
+  - **BLOQUES B–F:** **SOLO DISEÑO** (pendientes de autorización; cero cambios en código, migraciones o Staging/Producción).
+
+---
+
+## 1. Clasificación de Hallazgos (Seguridad General vs Android Driver)
+
+| Categoría | IDs | Alcance | ¿Bloquea iniciar Flutter? |
+| :--- | :--- | :--- | :--- |
+| **Vulnerabilidad confirmada (Seguridad general JATapp)** | `SEC-F02-01` (`reactivate_driver` sin auth/RBAC), `SEC-F02-02` (RPCs carrera sin `is_active_account`), `SEC-F02-04` (`ride_timeline_insert_policy` abierta a `DRIVER`) | Afecta WebApp + Móvil | **Bloquea exposición de piloto móvil**; Bloque A debe ejecutarse primero. |
+| **Brecha de configuración (Seguridad general / Infra)** | `RT-F02-01` (`supabase_realtime` vacío en Staging), `SEC-F02-05` (`driver_settlement_items` políticas residuales) | Afecta WebApp (`/operations`, `/driver`) + Móvil | `RT-F02-01` no bloquea bootstrap Flutter, sí QA Realtime. |
+| **Deficiencia arquitectónica** | `SEC-F02-03` (`COALESCE(..., 'OPERATOR')` en 2 RPCs), `RT-F02-02` (Driver A no recibe Realtime al reasignarse a Driver B) | Diseño RLS + Notificación | `SEC-F02-03` se corrige en Bloque B; `RT-F02-02` se resuelve con Transactional Outbox + FCM (Bloque E). |
+| **Mejora necesaria exclusivamente para Android** | `D-055` Dual Transport (ya diseñado), Bloque E (FCM Outbox), Bloque F (`check_ride_ticket_eligible`, `get_driver_cash_summary`) | Solo cliente móvil (`apps/jat-driver`) | No bloquean iniciar proyecto Flutter, sí bloquean completar flujos del piloto. |
+| **Requiere validación adicional** | `SEC-F02-06` (contrato cliente `'Ticket'`), `RT-F02-03` (`REPLICA IDENTITY DEFAULT` en runtime Staging), TTL GoTrue/FCM env | Runtime Staging | Validación en FASE 03/QA Staging. |
+
+---
+
+## 2. Diseño de Remediación de Seguridad (`BLOQUE A` y `BLOQUE B`)
+
+### 2.1 Mecanismo Común `SECURITY DEFINER` y `service_role`
+Reutilizar **`public.is_active_account()`** y **`public.get_user_role()`** (`20261202000001` / `20261202000002`), sin duplicar lógica de `iat` vs `token_valid_after`.
+**Prohibido** usar `current_user = 'postgres'` como condición de autorización dentro de funciones `SECURITY DEFINER` (dentro de una función `SECURITY DEFINER` propiedad de `postgres`, `current_user` siempre evalúa a `'postgres'`).
+
+Toda RPC endurecida debe clasificar el contexto de invocación exactamente en estas **4 ramas**:
+1. **Usuario autenticado (`auth.uid() IS NOT NULL`):** Exigir `public.is_active_account() IS TRUE` y `public.get_user_role() IN (<roles_permitidos>)`; si falla, `RAISE EXCEPTION ... USING ERRCODE = '42501'`.
+2. **Backend `service_role` (`auth.uid() IS NULL AND auth.role() = 'service_role'`):** Permitido **únicamente** en las RPCs administrativas que explícitamente admitan llamadas internas de servidor (`reactivate_driver`, `assign_ride_driver_atomic`, `update_ride_status_atomic`, `create_driver_settlement_atomic`).
+3. **`anon` (`auth.role() = 'anon'` o sin JWT):** Rechazo doble (`REVOKE EXECUTE FROM PUBLIC, anon` + rechazo `42501` en cuerpo).
+4. **Contexto no reconocido (cualquier otro estado, p. ej. `auth.uid() IS NULL` con `auth.role() IS DISTINCT FROM 'service_role'`):** Rechazo fail-closed (`RAISE EXCEPTION ... USING ERRCODE = '42501'`).
+
+### 2.2 Remediación de `public.reactivate_driver(p_driver_id UUID)` (`BLOQUE A`)
+- **Uso legítimo verificado:** Exclusivamente desde `/drivers` (`middleware.ts:325` + `drivers/page.tsx:798`: **`SUPERADMIN`, `ADMIN`, `SUPERVISOR`**; `OPERATOR` no accede ni reactiva bajas).
+- **Independencia operativa vs cuenta:** La reactivación operativa del registro (`drivers.status: 'baja' → 'available'`) es **totalmente independiente** de la reactivación de la cuenta de usuario (`profiles.is_active: FALSE → TRUE`). Reactivar `drivers` no habilita `profiles.is_active` ni modifica `token_valid_after`.
+- **ACL y PostgREST:**
+  - `REVOKE ALL ON FUNCTION public.reactivate_driver(UUID) FROM PUBLIC, anon;`
+  - `GRANT EXECUTE ON FUNCTION public.reactivate_driver(UUID) TO authenticated, service_role;`
+- **Autorización interna (`SECURITY DEFINER`, `SET search_path = public, pg_temp`):**
+  - Rama 1 (usuario): `auth.uid() IS NOT NULL` → exigir `public.is_active_account() IS TRUE` y `public.get_user_role() IN ('SUPERADMIN', 'ADMIN', 'SUPERVISOR')`.
+  - Rama 2 (backend): `auth.uid() IS NULL AND auth.role() = 'service_role'` → permitido.
+  - Ramas 3 y 4 (`anon` / no reconocido): `RAISE EXCEPTION 'Permiso denegado...' USING ERRCODE = '42501'`.
+- **Prevención de escalamiento y cliente (`lib/services/drivers.ts:218-256`):**
+  - `reactivate_driver` solo muta `public.drivers`, nunca `public.profiles`.
+  - Si `v_driver.profile_id IS NOT NULL`, registrar traza de reactivación operativa sin romper el `CHECK` de `user_lifecycle_audit_log`.
+  - En `lib/services/drivers.ts`, el fallback client-side **no** debe ejecutarse ante errores `42501` o de regla de negocio.
+- **Rollback específico Bloque A (diferenciación obligatoria):**
+  - **Rollback funcional seguro (por defecto):** Restaura la definición SQL funcional previa de `20261006000000:64-131`, propietario `postgres` y `SET search_path = public, pg_temp`, **sin** volver a conceder `EXECUTE` a `PUBLIC`, `anon` ni `authenticated`:
+    - `PUBLIC`: **DENEGADO**
+    - `anon`: **DENEGADO**
+    - `authenticated`: **DENEGADO**
+    - `service_role`: **PERMITIDO**
+    - Sentencias de privilegios:
+      - `REVOKE ALL ON FUNCTION public.reactivate_driver(UUID) FROM PUBLIC, anon, authenticated;`
+      - `GRANT EXECUTE ON FUNCTION public.reactivate_driver(UUID) TO service_role;`
+    - **Condición obligatoria para `authenticated`:** La definición histórica (`20261006000000:64-131`) no valida internamente `auth.uid()`, `is_active_account()` ni el rol del invocador. Por ello, **no se debe conceder `EXECUTE` a `authenticated`** sobre dicha definición. Si tras un rollback se requiere habilitar `authenticated`, primero debe desplegarse una definición funcional que implemente validación de identidad, cuenta activa y RBAC.
+    - **Verificación de catálogo post-rollback:** `proowner` = `postgres`, `proconfig` contiene `search_path=public, pg_temp`, `proacl` no contiene entradas para `PUBLIC` (`=X/...`), `anon` ni `authenticated`; `has_function_privilege('anon', 'public.reactivate_driver(uuid)', 'EXECUTE') = false`, `has_function_privilege('authenticated', 'public.reactivate_driver(uuid)', 'EXECUTE') = false` y `has_function_privilege('service_role', 'public.reactivate_driver(uuid)', 'EXECUTE') = true`.
+  - **Restauración histórica exacta (procedimiento excepcional separado):** Únicamente mediante script/procedimiento manual excepcional fuera del rollback estándar si se requiriera paridad histórica literal (`PUBLIC:EXECUTE`, `postgres:EXECUTE`). **ADVERTENCIA CRÍTICA:** reestablecer `PUBLIC:EXECUTE` (o conceder `authenticated` sobre la definición histórica sin controles internos) **reabre la vulnerabilidad `SEC-F02-01`** y deja `reactivate_driver` expuesta vía PostgREST.
+
+### 2.3 Endurecimiento de RPCs (`BLOQUE B`)
+
+| RPC | Admite `service_role` (`auth.uid() IS NULL`) | Auth & Activo (`is_active_account`) | Roles Permitidos (`auth.uid() NOT NULL`) | Ownership / Estado | `EXECUTE` |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **`set_driver_availability_atomic`** | **No** *(rechaza `auth.uid() IS NULL`)* | Ya implementado (`auth.uid()` + `is_active_account()`) | `DRIVER` | `drivers.profile_id = auth.uid()` `FOR UPDATE`; `!= baja`; 0 activas | `authenticated, service_role` |
+| **`assign_ride_driver_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | **Agregar** `is_active_account()` | `SUPERADMIN, ADMIN, SUPERVISOR, OPERATOR` *(quitar `COALESCE(..., 'OPERATOR')`)* | `rides` `pending`; `drivers` `!= baja/offline`, cupo `< 2` | `authenticated, service_role` |
+| **`update_ride_status_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | **Agregar** `is_active_account()` | Central + `DRIVER` *(quitar `COALESCE(..., 'OPERATOR')`; rechazar `CLIENT_USER`)* | Si `DRIVER`: `driver_id` propio; no `assigned->completed`; no `cancelled`; 1 `ontheway` | `authenticated, service_role` |
+| **`request_ride_surcharge_atomic`** | **No** *(rechaza `auth.uid() IS NULL`)* | **Agregar** `auth.uid() IS NOT NULL` + `is_active_account()` | `DRIVER` | `driver_id` propio; `assigned`/`ontheway`; `surcharge_status IS NULL` | `authenticated, service_role` |
+| **`sync_offline_ride_atomic`** | **No** (`exec_service_role = f`) | Ya implementado (`is_active_account()`) | `SUPERADMIN..OPERATOR` | `ride_offline_origins` + `p_expected_revision` + `p_local_seq` | `authenticated` |
+| **`create_driver_settlement_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | Vía `get_user_role()` (`is_active_account()`); validar contexto explícito | `SUPERADMIN, ADMIN, SUPERVISOR` | Central liquida `completed` `is_settled=false` (80/20 intacto) | `authenticated, service_role` |
+
+---
+
+## 3. Diseño de RLS y `ride_timeline` (`BLOQUE C`)
+
+- **`ride_timeline_insert_policy` (`D-060`):**
+  - Reemplazar por `FOR INSERT TO authenticated` con `WITH CHECK`:
+    ```sql
+    public.is_active_account()
+    AND public.get_user_role() IN ('SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR')
+    AND actor_id = auth.uid()
+    ```
+  - `DRIVER` queda bloqueado para `INSERT`/`UPDATE`/`DELETE` directo; solo lee sus carreras (`ride_timeline_select_policy`) y sus eventos se escriben vía `update_ride_status_atomic` y `request_ride_surcharge_atomic` (`SECURITY DEFINER`, `actor_id = v_user_id`).
+  - Central (`/operations`, `addTimelineEvent` en `rides.ts:239,391,450`) conserva sus operaciones enviando `actor_id = auth.uid()`.
+- **`driver_settlement_items`:** `DROP POLICY IF EXISTS` sobre `driver_settlement_items_insert_policy`, `driver_settlement_items_update_policy` y `driver_settlement_items_delete_policy` (`{public}`), manteniendo `GRANT SELECT` exclusivo a `authenticated`.
+
+---
+
+## 4. Diseño de Realtime (`BLOQUE D`)
+
+### 4.1 Intervalos Reales Verificados y Matriz de Suscripciones
+- **`/operations` (`app/(dashboard)/operations/page.tsx:503-511`):** `intervalMs = isRealtimeSubscribed ? 60000 : 10000` (`60s` conectado / `10s` desconectado) + `visibilitychange`.
+- **`/driver` (`app/(dashboard)/driver/page.tsx:285-299`):** `intervalMs = isRealtimeSubscribed ? 60000 : 10000` (`60s` conectado / `10s` desconectado) + `visibilitychange`.
+
+| Componente | Tabla | Evento | Roles | Información Permitida | Fallback |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Central (`/operations`)** | `public.rides` | `INSERT, UPDATE, DELETE` | `SUPERADMIN..OPERATOR` | Todas las carreras (`rides_select_policy`) | `60s` / `10s` + `visibilitychange` |
+| **Central (`/operations`)** | `public.user_permissions` | **No publicar** | `SUPERADMIN..OPERATOR` | Config operativa | `loadSettings()` al montar y `visibilitychange` |
+| **Android Driver / Web (`/driver`)** | `public.rides` | `INSERT, UPDATE` | `DRIVER` | Solo `driver_id` propio (`rides_select_policy`) | `60s` / `10s` + `resumed` + **FCM** |
+| **Cliente / Empresa** | Ninguna en v1 | — | `CLIENT_USER` | Aislado por RLS | Recarga bajo demanda |
+
+- **Publicación:** Incorporar únicamente `public.rides` en `supabase_realtime` (`REPLICA IDENTITY DEFAULT`); no publicar `user_permissions`, `drivers` ni `ride_timeline`.
+- **Reasignación `Driver A → Driver B`:** `Driver B` recibe `INSERT`/`UPDATE` por Realtime; `Driver A` **no** recibe Realtime por RLS sobre `NEW` y recibe notificación vía **FCM Outbox** (Bloque E).
+
+---
+
+## 5. Diseño de Notificaciones FCM con Transactional Outbox (`BLOQUE E`)
+
+Sin colas externas (sin RabbitMQ/BullMQ); se implementa **Transactional Outbox** directamente en PostgreSQL + procesador en Next.js:
+
+1. **Tabla `public.user_device_tokens`:** `id`, `profile_id` (FK `profiles`), `fcm_token` (`UNIQUE`), `platform` (`android | ios`), `device_id`, `is_active`, `last_seen_at`, `created_at`, `updated_at`.
+2. **Tabla `public.notification_outbox`:**
+   - `id UUID PK DEFAULT gen_random_uuid()`
+   - `event_key TEXT NOT NULL UNIQUE` (idempotencia; ej. `ride_assigned:{ride_id}:{driver_id}:{ts}` o `ride_reassigned_away:{ride_id}:{old_driver_id}:{ts}`)
+   - `target_profile_id UUID NOT NULL REFERENCES public.profiles(id)`
+   - `event_type TEXT NOT NULL CHECK (event_type IN ('RIDE_ASSIGNED', 'RIDE_REASSIGNED_AWAY', 'RIDE_CANCELLED', 'SURCHARGE_RESOLVED'))`
+   - `payload JSONB NOT NULL` (`ride_id`, `ride_code`, `event_key`)
+   - `delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (delivery_status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DEAD_LETTER'))`
+   - `attempt_count INT NOT NULL DEFAULT 0`, `max_attempts INT NOT NULL DEFAULT 5`, `next_retry_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `locked_at TIMESTAMPTZ`, `last_error TEXT`, `sent_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
+3. **Ciclo de vida:**
+   - **Registro transaccional:** Las RPCs/operaciones (`assign_ride_driver_atomic`, `reassign_ride_driver_atomic`, `update_ride_status_atomic`, resolución de recargo) insertan en `notification_outbox` dentro de la **misma transacción** (`ON CONFLICT (event_key) DO NOTHING`).
+   - **Procesamiento servidor (Next.js BFF/Cron):** Reclama lotes con `FOR UPDATE SKIP LOCKED` (`PENDING`/`FAILED` con `next_retry_at <= now()`), envía vía Firebase Admin SDK (`service_account` solo en servidor).
+   - **Reintentos y errores:** Si falla transitoriamente, incrementa `attempt_count` y fija backoff exponencial (`next_retry_at`); al superar `max_attempts`, pasa a `DEAD_LETTER`. Si FCM responde token inválido (`registration-token-not-registered`), marca `user_device_tokens.is_active = FALSE`.
+   - **Deduplicación en cliente:** Flutter deduplica por `event_key` y siempre consulta `public.rides` como fuente de verdad.
+
+---
+
+## 6. RPCs Complementarias para Android (`BLOQUE F`)
+
+1. **`public.check_ride_ticket_eligible(p_ride_id UUID) RETURNS BOOLEAN`:** `SECURITY DEFINER`, `SET search_path = public, pg_temp`, exige `auth.uid() IS NOT NULL AND is_active_account()`, rol `DRIVER` (solo carrera propia) o Central, reutiliza `_resolve_effective_company_contract_internal` / `customers.uses_ticket_contract`, retorna solo `BOOLEAN`.
+2. **`public.get_driver_cash_summary(p_period TEXT DEFAULT 'today', p_only_pending BOOLEAN DEFAULT FALSE) RETURNS JSONB`:** `SECURITY DEFINER`, `SET search_path = public, pg_temp`, exige `DRIVER` activo (`auth.uid()`), resuelve `driver_id` internamente, aplica redondeo por carrera `SUM(ROUND(total_fare * 0.80, 2))` idéntico a `create_driver_settlement_atomic`.
+
+---
+
+## 7. Plan de Ejecución y Rollback Transversal
+
+Cada migración (Bloques **A–F**) debe incluir su script `*_rollback.sql` verificable en **PostgreSQL 17 local desechable (`DB_RB`)** restaurando explícitamente:
+1. **Definiciones SQL** exactas de funciones modificadas/eliminadas (`pg_get_functiondef`).
+2. **Propietario, `search_path`, ACL y `GRANT`/`REVOKE`** (`proacl`, `relacl`, `proowner`, `has_function_privilege`), aplicando **rollback funcional seguro** en Bloque A para no reintroducir `SEC-F02-01`.
+3. **Políticas RLS** exactas (`pg_policies`: `USING`, `WITH CHECK`, `roles`).
+4. **Publicaciones Realtime** (`ALTER PUBLICATION supabase_realtime DROP TABLE ...`).
+5. **Triggers e índices** creados o modificados (`DROP TRIGGER`, `DROP INDEX`, restauración de triggers previos).
+
+| Orden | Bloque | Migraciones / Archivos | Dependencias | Rollback |
+| :---: | :---: | :--- | :--- | :--- |
+| **1** | **A** | Migración A (`reactivate_driver`) + `lib/services/drivers.ts` | Ninguna | Rollback funcional seguro: fn `20261006000000`, owner, `search_path`, manteniendo `REVOKE PUBLIC, anon, authenticated` y `GRANT service_role` *(restauración histórica `PUBLIC:EXECUTE` solo excepcional)* |
+| **2** | **B** | Migración B (`assign`, `update_status`, `request_surcharge`, `create_settlement`) | Bloque A | Restaurar 4 fns, owners, `search_path` y ACL previas |
+| **3** | **C** | Migración C (`ride_timeline_insert_policy` + drop residual `driver_settlement_items`) | Bloque B | Restaurar políticas `20261202000002` y `20260911000002` |
+| **4** | **D** | Migración D (`supabase_realtime` `public.rides`) + `operations/page.tsx` | Ninguna | `DROP TABLE public.rides` de `supabase_realtime` + restaurar `operations/page.tsx` |
+| **5** | **E** | Migración E (`user_device_tokens`, `notification_outbox`) + BFF/Outbox worker | Bloques B, D, `D-055` | `DROP TABLE` outbox/tokens + revertir BFF |
+| **6** | **F** | Migración F (`check_ride_ticket_eligible`, `get_driver_cash_summary`) | Bloque B | `DROP FUNCTION` de las 2 RPCs |
