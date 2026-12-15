@@ -4,10 +4,10 @@
 > **Protocolo IDP obligatorio:** `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` (consultar `IMPLEMENTATION_INVENTORY.md` + código/DB real) → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`.
 
 - **Fecha de generación:** 2026-12-15
-- **Baseline y estado Git confirmado:** Rama `staging` @ `f9fc45b0dbee106384242ae5f00e245e5b56df31` (`origin/staging` en `f9fc45b`). Cambios locales sin commit: migración/rollback/test de **BLOQUE B** (`20261215000002_*`, `test_f03_b_*`) y documentación `AIProjectMemory/` (preservando archivos preexistentes `BLOCK4A_*`, `lab/`, `scratch/`, `d052_*`).
+- **Baseline y estado Git confirmado:** Rama `staging` @ `77868b5b1b03df3a11934d1570a26f8d3124f59c` (`origin/staging` sincronizada). Cambios locales sin commit únicamente en documentación `AIProjectMemory/` por Discovery BLOQUE C (preservando archivos preexistentes `BLOCK4A_*`, `lab/`, `scratch/`, `d052_*`).
 - **Estado de ambientes:**
   - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** PostgreSQL 17.12, **`79/79`** migraciones aplicadas hasta `20261215000002_f03_b_rpc_authorization_hardening.sql` (`FASE 03 / BLOQUE B`).
-  - **Vercel Preview:** `dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` (`Ready` sobre `f9fc45b`), alias `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`, tráfico runtime confirmado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co`.
+  - **Vercel Preview:** `dpl_8KEbG92YoiwEzgqftRqMkafPMcfx` (`Ready` sobre `77868b5`), alias `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`, tráfico runtime confirmado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co`.
   - **Supabase Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** **NO TOCADOS / INTACTOS (`D-030`)**. Prohibido conectarse o aplicar migraciones en Producción.
 
 ---
@@ -44,9 +44,10 @@
 
 - **Bloques pendientes (`FASE03_REMEDIATION_DESIGN.md` / `FASE03_REMEDIATION_TEST_PLAN.md`):**
   - **Bloque B (`FASE03_BLOQUE_B_STAGING_PASS` + `FASE03_BLOQUE_B_WEB_PASS_ANDROID_PENDING` — `79/79`):** `20261215000002_f03_b_rpc_authorization_hardening.sql` (`B404839D...`) aplicada en Staging (`2026-12-15T16:32:54Z`). **PASS:** PostgreSQL/RPC, PostgREST HTTP (`15/15`), contrato `D-055` HTTP (`403`/`42501` en carrera ajena y cuenta inactiva) y Web smoke test (`/operations`, `/driver` HTTP `200`). **PENDIENTE:** E2E operativo Web con `OPERATOR`/`DRIVER` y E2E Flutter (`apps/jat-driver` no existe). Producción intacta; esperando autorización para **BLOQUE C**.
-  - **Bloque C:** Restringir `ride_timeline_insert_policy` a Central y limpiar políticas residuales de `driver_settlement_items`.
-  - **Bloque D:** Publicar `public.rides` en `supabase_realtime` (`REPLICA IDENTITY DEFAULT`).
+  - **Bloque B2 (`LOCAL_B2_PASS` — Validado localmente, pendiente Staging):** `20261215000003_f03_b2_rpc_authorization_hardening.sql` (`FE0D545D...`) + rollback exacto (`285B5956...`) validados en PG17 (`DB` + `DB_RB` 1:1, `FASE03_BLOQUE_B2_LOCAL_PG17_PASS`), regresiones A/B y `tsc/lint/build` `PASS` (`FASE03_BLOQUE_B2_IMPLEMENTATION_REPORT.md`).
+  - **Bloque C (`LOCAL_C_PASS` + `LOCAL_C_INTEGRATION_COMPLETE` — Validado localmente, pendiente Staging):** `20261215000004_f03_c_rls_and_data_access_hardening.sql` (`6C0252FC...`) + rollback exacto (`960DCDE9...`) validados en PG17 (`DB` + `DB_RB` 1:1, `FASE03_BLOQUE_C_LOCAL_PG17_PASS`), 6 RPCs `SECURITY DEFINER` verificadas transaccionalmente (`ROLLBACK`), regresiones A/B/B2 y `tsc/lint/build` `PASS` (`FASE03_BLOQUE_C_IMPLEMENTATION_REPORT.md`).
+  - **Bloque D (`LOCAL_D_PASS` — Validado localmente, pendiente Staging):** `20261215000005_f03_d_realtime_rides_publication.sql` (`CEB5417D...`) + rollback idempotente (`E1E1B20B...`) + limpieza listener `user_permissions` en `operations/page.tsx` validados en PG17 (`DB` + `DB_RB` 1:1, `FASE03_BLOQUE_D_LOCAL_PG17_PASS`), regresiones A/B/B2/C y `tsc/lint/build` `PASS` (`FASE03_BLOQUE_D_IMPLEMENTATION_REPORT.md`).
   - **Bloque E:** FCM Transactional Outbox (`user_device_tokens`, `notification_outbox` con `FOR UPDATE SKIP LOCKED`) + Dual Transport `D-055`.
   - **Bloque F:** RPCs `check_ride_ticket_eligible` y `get_driver_cash_summary`.
 - **Riesgo menor detectado:** `apps/jat-app/app/(dashboard)/drivers/page.tsx` (`L798`, `L823`) incluye `'CEO'` en el filtro UI (sin impacto en BD; limpieza pendiente de autorización).
-- **Siguiente paso recomendado:** Autorizar commit/deploy de Bloque A a `staging` (para cerrar verificación E2E en Vercel Preview) o autorizar implementación local + PG17 de **BLOQUE B**.
+- **Siguiente paso recomendado:** Autorizar backup + integración controlada de **BLOQUE B2 + C + D** en Supabase Staging + Vercel Preview (`FASE03_STAGING_INTEGRATION_DISCOVERY_REPORT.md`, `STAGING_INTEGRATION_DISCOVERY_PASS`), o iniciar discovery de **BLOQUE E**.

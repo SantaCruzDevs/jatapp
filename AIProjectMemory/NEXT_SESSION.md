@@ -1,9 +1,9 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-15T12:45:00-04:00`
-- **Hash completo de `HEAD`:** `f9fc45b0dbee106384242ae5f00e245e5b56df31`
-- **Rama actual:** `staging` (`origin/staging` en `f9fc45b0dbee106384242ae5f00e245e5b56df31`; cambios locales sin commit: migración/rollback/test de **BLOQUE B** ya aplicada en Staging + documentación `AIProjectMemory/`, más archivos untracked preexistentes `BLOCK4A_*` / `lab/` / `scratch/` / `d052_*` preservados)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`79/79`** migraciones hasta **`20261215000002_f03_b_rpc_authorization_hardening.sql`**) + Vercel Preview (`dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` `Ready` sobre `f9fc45b`); entorno local Flutter `3.50.3` / Dart `3.14.3` / emulador Android 17 API 37 validado; Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+- **Última actualización:** `2026-12-15T12:55:00-04:00`
+- **Hash completo de `HEAD`:** `77868b5b1b03df3a11934d1570a26f8d3124f59c`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `77868b5b1b03df3a11934d1570a26f8d3124f59c`; cambios locales en `AIProjectMemory/` por Discovery BLOQUE C + `FASE03_BLOQUE_A_STAGING_DEPLOYMENT_REPORT.md`, más archivos untracked preexistentes preservados)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`79/79`** migraciones hasta **`20261215000002_f03_b_rpc_authorization_hardening.sql`**) + Vercel Preview (`dpl_8KEbG92YoiwEzgqftRqMkafPMcfx` `Ready` sobre `77868b5`); Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
@@ -14,7 +14,15 @@
 > `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`
 > Consultar siempre [IMPLEMENTATION_INVENTORY.md](IMPLEMENTATION_INVENTORY.md) y verificar código/migraciones reales antes de diseñar o proponer cambios (regla permanente: nunca rediseñar mecanismos ya existentes como el versionado nativo de `period_closings`).
 
-> **RESUMEN VIGENTE (`2026-12-15` — `FASE 03 / BLOQUE A`: `STAGING_BLOQUE_A_PASS` | `BLOQUE B`: `FASE03_BLOQUE_B_STAGING_PASS` | `BLOQUES C–F` pendientes):**
+> **RESUMEN VIGENTE (`2026-12-15` — `BLOQUE A/B`: `STAGING PASS` (`77868b5`) | `BLOQUE B2/C/D`: `LOCAL PASS` + `STAGING_INTEGRATION_DISCOVERY_PASS` | `BLOQUES E–F` pendientes):**
+> - **DISCOVERY DE INTEGRACIÓN B2 + C + D (`STAGING_INTEGRATION_DISCOVERY_PASS` — READ-ONLY en `sfasatzcowqwrtgsbagh`):**
+>   - Staging confirmada en `79/79` (`20261215000002`), sin conflictos para `20261215000003` (B2), `000004` (C) y `000005` (D). Aclarado `exit code 1` del preflight D (sintaxis PowerShell `(dashboard)` sin comillas; `0` archivos perdidos). Plan completo en `FASE03_STAGING_INTEGRATION_DISCOVERY_REPORT.md`. Esperando autorización expresa para backup + integración en Staging.
+> - **FASE 03 / BLOQUE D (`LOCAL_D_PASS` — Validado localmente, pendiente Staging):**
+>   - Migración `20261215000005_f03_d_realtime_rides_publication.sql` (`CEB5417D...`) + rollback idempotente (`E1E1B20B...`) + limpieza listener `user_permissions` en `operations/page.tsx` validados en PG17 (`FASE03_BLOQUE_D_LOCAL_PG17_PASS` en `DB` y `DB_RB` 1:1), regresiones A/B/B2/C `PASS`, `tsc`/`eslint`/`next build` `PASS`. Informe en `FASE03_BLOQUE_D_IMPLEMENTATION_REPORT.md`. Pendiente: despliegue en Staging y E2E WebSocket Preview.
+> - **FASE 03 / BLOQUE C (`LOCAL_C_PASS` + `LOCAL_C_INTEGRATION_COMPLETE` — Validado localmente, pendiente Staging):**
+>   - Migración `20261215000004_f03_c_rls_and_data_access_hardening.sql` (`6C0252FC...`) + rollback exacto (`960DCDE9...`) validados en PG17 (`FASE03_BLOQUE_C_LOCAL_PG17_PASS` en `DB` y `DB_RB` 1:1), 6 RPCs `SECURITY DEFINER` verificadas transaccionalmente (`ROLLBACK`), regresiones A/B/B2 `PASS`, `tsc`/`eslint`/`next build` `PASS`. Informe en `FASE03_BLOQUE_C_IMPLEMENTATION_REPORT.md`. Pendiente: despliegue a Staging (`B2` + `C`) y verificación HTTP/Preview.
+> - **FASE 03 / BLOQUE B2 (`LOCAL_B2_PASS` — Validado localmente, pendiente Staging):**
+>   - Migración `20261215000003_f03_b2_rpc_authorization_hardening.sql` (`FE0D545D...`) + rollback exacto (`285B5956...`) validados en PG17 (`FASE03_BLOQUE_B2_LOCAL_PG17_PASS` en `DB` y `DB_RB` 1:1), regresiones Bloque A/B `PASS`, `tsc`/`eslint`/`next build` `PASS`. Informe en `FASE03_BLOQUE_B2_IMPLEMENTATION_REPORT.md`. Pendiente: despliegue en Staging y E2E Preview.
 > - **FASE 03 / BLOQUE B (`FASE03_BLOQUE_B_STAGING_PASS` + `FASE03_BLOQUE_B_WEB_PASS_ANDROID_PENDING` — `79/79`):**
 >   - Aplicada `20261215000002_f03_b_rpc_authorization_hardening.sql` (`B404839D...`) en `sfasatzcowqwrtgsbagh` (`2026-12-15T16:32:54Z`). **PASS:** PostgreSQL/RPC (`ROLLBACK`), PostgREST HTTP (`15/15`), contrato `D-055` HTTP (`access_token`/`refresh_token`, RLS `0`/`1`, `403`/`42501`) y Web smoke test (`/operations`, `/driver` HTTP `200`). **PENDIENTE:** E2E operativo con `OPERATOR`, E2E operativo con `DRIVER` y E2E Flutter (`apps/jat-driver` aún no existe).
 > - **FASE 03 / BLOQUE A (`D-061` / `SEC-F02-01`):**
@@ -23,8 +31,8 @@
 >   - **Local validado:** PG17 `DB`+`DB_RB` (`F03_BLOQUE_A_PG17_ALL_PASS` con rollback funcional seguro), `tsc`, `lint` (`0` errores) y `next build` `PASS`.
 > - **Riesgos pendientes:** (1) `drivers/page.tsx:798,823` incluye `'CEO'` en el filtro UI (propuesta mínima documentada, no aplicada); (2) `BLOQUES C–F` pendientes (`SEC-F02-04..06`, `RT-F02-01..02`, Outbox FCM, RPCs Android).
 > - **SIGUIENTE ACCIÓN RECOMENDADA:**
->   1. Leer `AGENTS.md`, `DECISIONS.md`, `FASE03_REMEDIATION_DESIGN.md`, `FASE03_REMEDIATION_TEST_PLAN.md`, `FASE03_BLOQUE_B_STAGING_DEPLOYMENT_REPORT.md` y `FASE03_BLOQUE_B_E2E_INTEGRATION_REPORT.md`.
->   2. Solicitar autorización para commit selectivo de BLOQUE B (`20261215000002_*`, rollback, test y ProjectBrain) y/o iniciar **BLOQUE C** (`ride_timeline_insert_policy` + limpieza `driver_settlement_items`).
+>   1. Leer `AGENTS.md`, `DECISIONS.md` (`D-048`, `D-053`, `D-055`, `D-060`), `FASE03_REMEDIATION_DESIGN.md`, `FASE03_REMEDIATION_TEST_PLAN.md` y `FASE03_BLOQUE_C_DISCOVERY_REPORT.md`.
+>   2. Solicitar autorización expresa para implementación local + validación PG17 (`DB` + `DB_RB`) de **BLOQUE C**.
 >
 > **HISTORIAL PREVIO (`2026-12-15` — `P0-05` cerrado en `e744ff5` | `ANDROID DRIVER — FASE 02`: Discovery `Core + Onboarding` consolidado):**
 > - **Cierre `P0-05` (`D-059`):** `IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED` (`6ff386c1` / `e744ff5`). Producción intacta.

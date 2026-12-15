@@ -583,13 +583,6 @@ export default function OperationsPage() {
             return updated;
           });
         }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'user_permissions' },
-        () => {
-          loadSettings();
-        }
       );
 
     channel.subscribe((status) => {

@@ -6,8 +6,9 @@
 - **Decisiones respetadas:** `D-055` (Dual Transport), `D-056` (Opción A asignación directa), `D-060` (seguridad PostgreSQL, sin `advance_ride_status`, sin `service_role` ni lógica financiera 80/20 en Flutter), preservación 80/20 y aislamiento `REQUESTER`/`DRIVER`.
 - **Estado:**
   - **BLOQUE A (`SEC-F02-01`):** **COMPLETADO EN STAGING (`2026-12-15`, `78/78`, `STAGING_BLOQUE_A_PASS`)**.
-  - **BLOQUE B (`SEC-F02-02`, `SEC-F02-03`, `NULL NOT IN`):** **IMPLEMENTADO LOCALMENTE Y VALIDADO EN PG17 (`FASE03_BLOQUE_B_LOCAL_PG17_PASS`, `2026-12-15`; pendiente de autorización para Staging)**.
-  - **BLOQUES C–F:** **SOLO DISEÑO** (pendientes de autorización; cero cambios en código, migraciones o Staging/Producción).
+  - **BLOQUE B (`SEC-F02-02`, `SEC-F02-03`, `NULL NOT IN`):** **COMPLETADO EN STAGING (`2026-12-15`, `79/79`, `FASE03_BLOQUE_B_STAGING_PASS` + `WEB_PASS_ANDROID_PENDING`, commit `77868b5`)**.
+  - **BLOQUE C (`SEC-F02-04`, `SEC-F02-05`, `OBS-C-01`):** **DISCOVERY STAGING COMPLETADO (`FASE03_BLOQUE_C_DISCOVERY_COMPLETE` en `FASE03_BLOQUE_C_DISCOVERY_REPORT.md`; pendiente autorización de implementación local + PG17)**.
+  - **BLOQUES D–F:** **SOLO DISEÑO** (pendientes de autorización; cero cambios en código, migraciones o Staging/Producción).
 
 ---
 
@@ -75,6 +76,16 @@ Toda RPC endurecida debe clasificar el contexto de invocación exactamente en es
 
 > **Hallazgo crítico `BLOQUE B` (`create_driver_settlement_atomic` — `20261123000002:201`):** `IF v_user_role NOT IN ('SUPERADMIN', 'ADMIN', 'SUPERVISOR')` omite el rechazo cuando `get_user_role()` retorna `NULL` (cuenta inactiva, JWT revocado, perfil ausente o `service_role`), porque `NULL NOT IN (...)` evalúa a `UNKNOWN` en SQL. Debe reemplazarse por validación explícita con `v_user_role IS NULL OR v_user_role NOT IN (...)` y `ERRCODE = '42501'`. **Rollback seguro Bloque B (validado solo en PG17 `DB_RB`):** restaura definiciones de `20261009120001`, `20261125000002`, `20261029000001` y `20261123000002` con `REVOKE ALL FROM PUBLIC, anon, authenticated, service_role;` (sin reabrir permisos vulnerables; deja temporalmente indisponibles despacho, estados, recargos y liquidaciones hasta aplicar *forward-fix*).
 
+### 2.4 Endurecimiento de RPCs escritoras adicionales (`BLOQUE B2` — previo a `BLOQUE C`)
+
+| RPC | Admite `service_role` | Auth & Activo (`is_active_account`) | Roles Permitidos (`auth.uid() NOT NULL`) | Ownership / Alcance | `EXECUTE` |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **`reassign_ride_driver_atomic`** | **No** (`42501`, `REVOKE service_role`) | **Agregar** `auth.uid()` + `is_active_account()` | `SUPERADMIN, ADMIN` o `SUPERVISOR, OPERATOR` con `rides.reassign` *(quitar fallback `NULL -> OPERATOR`)* | Central (locks deterministas de carrera y conductores) | `authenticated` |
+| **`confirm_ride_fare_atomic`** | **No** (`42501`, `REVOKE service_role`) | **Agregar** `auth.uid()` + `is_active_account()` | `SUPERADMIN, ADMIN, SUPERVISOR, OPERATOR` | Central (`status != cancelled`, `pending_confirmation`) | `authenticated` |
+| **`assign_corporate_favorite_driver_atomic`** | **No** (`42501`, `REVOKE service_role`) | **Agregar** `auth.uid()` + `is_active_account()` | Allowlist: `SUPERADMIN..OPERATOR`, `CLIENT_USER` *(elimina `ELSE` abierto)* | Si `CLIENT_USER`: `company_users.is_active=TRUE`, `root_company_id`, `corporate_role IN ('PRIMARY_ADMIN','REQUESTER')` (rechaza `LEGACY_SHARED`); si `REQUESTER`: `customer_id` propio + `company_user_branches` en sucursales | `authenticated` |
+
+> **Rollback `BLOQUE B2` (`DB_RB`):** `20261215000003_f03_b2_rpc_authorization_hardening_rollback.sql` (`285B5956...`) restaura 1:1 las definiciones históricas (`20261116120000`, `20261027000002`), `OWNER TO postgres`, `search_path = public, pg_temp, auth` y los ACL previos (`authenticated` y `service_role`). *(Rollback de emergencia documentado por separado: `REVOKE ALL ... FROM PUBLIC, anon, authenticated, service_role;`.)* Validado localmente: **`FASE03_BLOQUE_B2_LOCAL_PG17_PASS`** (`FASE03_BLOQUE_B2_IMPLEMENTATION_REPORT.md`).
+
 ---
 
 ## 3. Diseño de RLS y `ride_timeline` (`BLOQUE C`)
@@ -86,9 +97,12 @@ Toda RPC endurecida debe clasificar el contexto de invocación exactamente en es
     AND public.get_user_role() IN ('SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR')
     AND actor_id = auth.uid()
     ```
-  - `DRIVER` queda bloqueado para `INSERT`/`UPDATE`/`DELETE` directo; solo lee sus carreras (`ride_timeline_select_policy`) y sus eventos se escriben vía `update_ride_status_atomic` y `request_ride_surcharge_atomic` (`SECURITY DEFINER`, `actor_id = v_user_id`).
-  - Central (`/operations`, `addTimelineEvent` en `rides.ts:239,391,450`) conserva sus operaciones enviando `actor_id = auth.uid()`.
+  - `DRIVER` y `CLIENT_USER`/`REQUESTER` quedan bloqueados para `INSERT`/`UPDATE`/`DELETE` directo (`42501`); solo leen sus carreras vía `ride_timeline_select_policy`.
+  - **Compatibilidad RLS + `SECURITY DEFINER`:** `public.ride_timeline` tiene `relrowsecurity = true` y **`relforcerowsecurity = false`** (`owner = postgres` con `BYPASSRLS`). Las RPCs escritoras (`assign_ride_driver_atomic`, `update_ride_status_atomic`, `request_ride_surcharge_atomic`, `reassign_ride_driver_atomic`, `confirm_ride_fare_atomic`, `assign_corporate_favorite_driver_atomic`) son `SECURITY DEFINER`, `OWNER postgres`, con `search_path` explícito y `actor_id = v_user_id` (`auth.uid()`). (`sync_offline_ride_atomic` v20 `20261209000002` ya no inserta en `ride_timeline`). **Hallazgo bloqueante (`BLOCKED_BY_AUTHORIZATION_FINDINGS`):** `reassign_ride_driver_atomic`, `confirm_ride_fare_atomic` y `assign_corporate_favorite_driver_atomic` omiten `is_active_account()`, mantienen `GRANT EXECUTE TO service_role`, y las dos primeras/tercera presentan respectivamente fallback `NULL -> 'OPERATOR'` y rama `ELSE` sin allowlist; deben endurecerse antes de o junto con BLOQUE C.
+  - **Auditoría `addTimelineEvent` (`rides.ts:239,391,450`):** `addTimelineEvent` (`ride-timeline.ts:40`) es invocado exclusivamente en navegador por Central (`SUPERADMIN..OPERATOR`) en `createRide` (`L239`), `approveSurcharge` (`L391`) y `rejectSurcharge` (`L450`), siempre con `actor_id: userId` (`auth.uid()`). Existen **`0` consumidores backend** y **`0` eventos de sistema** dependientes de `actor_id = NULL`.
+  - **`SELECT` sin recursión:** `ride_timeline_select_policy` usa `EXISTS (SELECT 1 FROM public.rides r WHERE r.id = ride_timeline.ride_id)` bajo `SECURITY INVOKER`; `rides_select_policy` (y `insert`/`update`/`delete`) no referencian `ride_timeline` (`0` riesgo de recursión).
 - **`driver_settlement_items`:** `DROP POLICY IF EXISTS` sobre `driver_settlement_items_insert_policy`, `driver_settlement_items_update_policy` y `driver_settlement_items_delete_policy` (`{public}`), manteniendo `GRANT SELECT` exclusivo a `authenticated`.
+- **Implementación y validación local (`BLOQUE C` — `2026-12-15`):** `20261215000004_f03_c_rls_and_data_access_hardening.sql` (`6C0252FC...`) + rollback exacto (`960DCDE9...`) validados en PG17 (`FASE03_BLOQUE_C_LOCAL_PG17_PASS`, `DB_RB` 1:1 exacto) y `tsc`/`eslint`/`next build` (`PASS`), ver `FASE03_BLOQUE_C_IMPLEMENTATION_REPORT.md`.
 
 ---
 
@@ -105,7 +119,8 @@ Toda RPC endurecida debe clasificar el contexto de invocación exactamente en es
 | **Android Driver / Web (`/driver`)** | `public.rides` | `INSERT, UPDATE` | `DRIVER` | Solo `driver_id` propio (`rides_select_policy`) | `60s` / `10s` + `resumed` + **FCM** |
 | **Cliente / Empresa** | Ninguna en v1 | — | `CLIENT_USER` | Aislado por RLS | Recarga bajo demanda |
 
-- **Publicación:** Incorporar únicamente `public.rides` en `supabase_realtime` (`REPLICA IDENTITY DEFAULT`); no publicar `user_permissions`, `drivers` ni `ride_timeline`.
+- **Publicación:** Incorporar únicamente `public.rides` en `supabase_realtime` (`REPLICA IDENTITY DEFAULT`); no publicar `user_permissions`, `drivers` ni `ride_timeline`, y retirar la suscripción `postgres_changes` sobre `user_permissions` en `operations/page.tsx:587-593` (conservando `loadSettings()` al montar, en `SUBSCRIBED` y en `visibilitychange`).
+- **Implementación y validación local (`BLOQUE D` — `2026-12-15`):** `20261215000005_f03_d_realtime_rides_publication.sql` (`CEB5417D...`) + rollback idempotente (`E1E1B20B...`) + `operations/page.tsx` validados en PG17 (`FASE03_BLOQUE_D_LOCAL_PG17_PASS`, `DB_RB` 1:1 exacto, regresiones A/B/B2/C) y `tsc`/`eslint`/`next build` (`PASS`), ver `FASE03_BLOQUE_D_IMPLEMENTATION_REPORT.md`.
 - **Reasignación `Driver A → Driver B`:** `Driver B` recibe `INSERT`/`UPDATE` por Realtime; `Driver A` **no** recibe Realtime por RLS sobre `NEW` y recibe notificación vía **FCM Outbox** (Bloque E).
 
 ---

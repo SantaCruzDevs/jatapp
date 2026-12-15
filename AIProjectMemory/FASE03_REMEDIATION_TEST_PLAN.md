@@ -48,18 +48,35 @@
 - **Resultados ejecutados localmente (`2026-12-15`):**
   - PG17 local (`DB` + `DB_RB`, `test_f03_b_rpc_authorization_hardening.mjs`): **`FASE03_BLOQUE_B_LOCAL_PG17_PASS`** (4 RPCs endurecidas + concurrencia `assign` + idempotencia y 80/20 `create_driver_settlement_atomic` + regresiones `set_driver_availability_atomic`/`sync_offline_ride_atomic` + rollback seguro 1:1 con `exec_anon=false`, `exec_authenticated=false`, `exec_service_role=false`).
 
+### Bloque B2 — Endurecimiento de RPCs escritoras (`reassign_ride_driver_atomic`, `confirm_ride_fare_atomic`, `assign_corporate_favorite_driver_atomic`)
+- **Pruebas SQL obligatorias (PG17 `DB` + `DB_RB`):**
+  1. **`reassign_ride_driver_atomic`:** Permite `SUPERADMIN`, `ADMIN` y `SUPERVISOR`/`OPERATOR` con `rides.reassign` activos (conserva liberación móvil previo, `ride_reassignments` y `ride_timeline`). Rechaza (`42501`) `SUPERVISOR`/`OPERATOR` sin `rides.reassign`, `DRIVER`, `CLIENT_USER`, usuario sin perfil/rol (sin fallback `OPERATOR`), cuenta `is_active = false`, JWT revocado (`iat < token_valid_after`), `service_role` y `anon`.
+  2. **`confirm_ride_fare_atomic`:** Permite `SUPERADMIN..OPERATOR` activos (conserva recálculo `total_fare` y `ride_timeline`). Rechaza (`42501`) `DRIVER`, `CLIENT_USER`, sin rol, cuenta inactiva, JWT revocado, `service_role` y `anon`.
+  3. **`assign_corporate_favorite_driver_atomic`:** Permite `SUPERADMIN..OPERATOR`, `CLIENT_USER` `PRIMARY_ADMIN` (matriz y sucursal propia) y `CLIENT_USER` `REQUESTER` (carrera propia en matriz y sucursal asignada `ACTIVE`), conservando `fare_pending`, `driver_unavailable`, `capacity_full` y `ride_timeline`. Rechaza (`42501`) `CLIENT_USER` de empresa ajena, membresía `company_users.is_active = false`, `LEGACY_SHARED`, `REQUESTER` sobre carrera de otro `customer_id` o sucursal sin asignación `ACTIVE`, `DRIVER`, sin rol, cuenta inactiva, JWT revocado, `service_role` y `anon`.
+  4. **ACL y Rollback exacto (`DB_RB`):** En `DB`, `exec_authenticated = true` y `exec_anon = exec_service_role = pub_exec = false`; tras rollback en `DB_RB`, restauración 1:1 de definiciones históricas, `owner`, `search_path` y ACL previos (`exec_anon = false`, `exec_authenticated = true`, `exec_service_role = true`, `pub_exec = false`).
+- **Resultados ejecutados localmente (`2026-12-15`):**
+  - PG17 local (`DB` + `DB_RB`, `test_f03_b2_rpc_authorization_hardening.mjs`): **`FASE03_BLOQUE_B2_LOCAL_PG17_PASS`** + `tsc` (`0`), `eslint` (`0` errores), `next build` (`0`).
+
 ### Bloque C — RLS & Timeline (`ride_timeline` + `driver_settlement_items`)
-- **Pruebas SQL (PG17):**
-  - Verificar `has_table_privilege` efectivo (`anon` sin escritura; `authenticated` con `INSERT` en `ride_timeline` controlado por RLS; `authenticated` en `driver_settlement_items` solo `SELECT = true`).
-  - `DRIVER` ejecutando `INSERT INTO public.ride_timeline` directamente (con `actor_id = auth.uid()` y con `actor_id = NULL`) → rechazo `42501`.
-  - `DRIVER` ejecutando `SELECT` en `ride_timeline` → ve solo carreras propias (`0` filas ajenas).
-  - Central (`OPERATOR`/`ADMIN`) ejecutando `addTimelineEvent` (`actor_id = auth.uid()`) → éxito; con `actor_id = NULL` → rechazo.
-  - **Escrituras vía RPC `SECURITY DEFINER`:** `update_ride_status_atomic` y `request_ride_surcharge_atomic` siguen insertando filas en `ride_timeline` con `actor_id = auth.uid()`.
+- **Pruebas SQL obligatorias (PG17):**
+  - Verificar `has_table_privilege` efectivo (`anon` sin escritura; `authenticated` con `SELECT, INSERT` en `ride_timeline` controlado por RLS; `authenticated` en `driver_settlement_items` solo `SELECT = true`) y `relforcerowsecurity = false` en `ride_timeline`.
+  1. **`DRIVER` `INSERT` directo en `ride_timeline`** (con `actor_id = auth.uid()` y con `actor_id = NULL`) → rechazo `42501`.
+  2. **`DRIVER` vía `update_ride_status_atomic`** (`SECURITY DEFINER`) → éxito e inserta fila en `ride_timeline` con `actor_id = auth.uid()`.
+  3. **`DRIVER` vía `request_ride_surcharge_atomic`** (`SECURITY DEFINER`) → éxito e inserta fila en `ride_timeline` con `actor_id = auth.uid()`.
+  4. **Central (`OPERATOR`/`SUPERVISOR`/`ADMIN`/`SUPERADMIN`) `INSERT` directo (`addTimelineEvent`)** con `actor_id = auth.uid()` → éxito; con `actor_id = NULL` o UUID ajeno → rechazo `42501`.
+  5. **`CLIENT_USER` / `REQUESTER` `INSERT` directo en `ride_timeline`** (incluso en carrera propia) → rechazo `42501`.
+  6. **`authenticated` `UPDATE` o `DELETE` en `ride_timeline`** → rechazo (`permission denied` `42501` por `REVOKE`).
+  - **`SELECT` sin recursión en `ride_timeline`:** `DRIVER` ve solo carreras propias (`0` filas ajenas); `CLIENT_USER`/`REQUESTER` ve solo carreras de su empresa (`D-048`/`D-051`/`D-053`); `SUPERVISOR` ve todo (`0` errores de recursión).
   - `anon`/`authenticated` intentando `INSERT`/`UPDATE`/`DELETE` en `driver_settlement_items` → rechazo (`0` políticas de escritura).
-- **Rollback (`DB_RB`):** Restauración de políticas RLS y `GRANT` previos verificada en `pg_policies` y `has_table_privilege`.
+  - **Aislamiento adicional (`D-048`, `D-053`):** `DRIVER` consultando `driver_settlement_items` ve solo sus liquidaciones; `REQUESTER` consultando `corporate_tickets` accede solo a columnas permitidas (`amount`, sin `settlement_id`); cuenta inactiva / JWT revocado / perfil inexistente rechazados.
+- **Rollback (`DB_RB`):** Restauración 1:1 de políticas RLS (`8` políticas) y `GRANT` previos verificada en `pg_policies` y `has_table_privilege`.
+- **Resultados ejecutados localmente (`2026-12-15`):**
+  - PG17 local (`DB` + `DB_RB`, `test_f03_c_rls_and_data_access_hardening.mjs`): **`FASE03_BLOQUE_C_LOCAL_PG17_PASS`** (aislamiento `SELECT` sin recursión, `INSERT` Central, rechazo `DRIVER`/`CLIENT_USER`/`actor_id NULL`/ajeno/inactivo/revocado, RPCs `SECURITY DEFINER` operativas, `driver_settlement_items` solo `SELECT`, regresiones A/B/B2 y rollback 1:1) + `tsc`/`eslint`/`next build` (`0`).
 
 ### Bloque D — Realtime (`public.rides` y Reasignación `Driver A → Driver B`)
-- **Pruebas de Integración en Staging (`V5-03` + Clientes):**
+- **Resultados ejecutados localmente (`2026-12-15`):**
+  - PG17 local (`DB` + `DB_RB`, `test_f03_d_realtime_rides_publication.mjs`): **`FASE03_BLOQUE_D_LOCAL_PG17_PASS`** (publicación idempotente exclusiva de `public.rides`, `relreplident = 'd'`, rollback `DB_RB` idempotente 1:1, regresiones A/B/B2/C) + `tsc`/`eslint`/`next build` (`0` tras ajuste en `operations/page.tsx`).
+- **Pruebas de Integración en Staging (`V5-03` + Clientes — pendientes de despliegue):**
   - `pg_publication_tables` confirma `public.rides` en `supabase_realtime` (`user_permissions` fuera).
   - `/operations` (`60s` conectado / `10s` desconectado + `visibilitychange`) y `/driver` (`60s` / `10s` + `visibilitychange`) alcanzan `SUBSCRIBED`.
   - **Reasignación `Driver A → Driver B`:**
