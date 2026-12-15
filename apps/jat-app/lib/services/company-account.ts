@@ -59,6 +59,9 @@ export interface CompanyMovement {
   notes?: string | null;
   registered_by_name?: string | null;
   payment_status?: string | null;
+  voided_at?: string | null;
+  void_reason?: string | null;
+  void_closing_id?: string | null;
 }
 
 export interface AllocatedRideItem {
@@ -398,7 +401,8 @@ export async function getCompanyAccountIndicatorDetails(
 export async function getCompanyAccountMovements(
   companyId: string,
   startDate?: string,
-  endDate?: string
+  endDate?: string,
+  options?: { includeVoided?: boolean }
 ): Promise<{ movements: CompanyMovement[] | null; error: Error | null }> {
   const supabase = createClient();
   const accessErr = await assertFinancialAccountAccess(supabase, companyId);
@@ -418,6 +422,9 @@ export async function getCompanyAccountMovements(
     notes?: string | null;
     payment_status?: string | null;
     registered_by?: string | null;
+    voided_at?: string | null;
+    void_reason?: string | null;
+    void_closing_id?: string | null;
   }
 
   interface RawAdjRow {
@@ -472,8 +479,9 @@ export async function getCompanyAccountMovements(
     return { movements: null, error: settlementsRes.error || new Error('Error al consultar cierres.') };
   }
 
+  const includeVoided = Boolean(options?.includeVoided);
   const validPayments = paymentsRes.data.filter(
-    (p) => !p.payment_status || p.payment_status !== 'voided'
+    (p) => includeVoided || !p.payment_status || p.payment_status !== 'voided'
   );
 
   validPayments.forEach((p) => {
@@ -490,6 +498,9 @@ export async function getCompanyAccountMovements(
       notes: p.notes || 'Abono recibido a cuenta corriente',
       payment_status: p.payment_status || 'confirmed',
       registered_by_name: p.registered_by || 'Administración',
+      voided_at: p.voided_at || null,
+      void_reason: p.void_reason || null,
+      void_closing_id: p.void_closing_id || null,
     });
   });
 
@@ -665,6 +676,184 @@ export async function registerCompanyPayment(params: {
   }
 
   return { data: { id: data as string }, error: null };
+}
+
+/**
+ * Checks whether a corporate payment date belongs to a CLOSED monthly period closing.
+ */
+export async function getPaymentPeriodClosingStatus(paymentDateIso: string): Promise<{
+  isClosed: boolean;
+  closing: { id: string; period_key: string; closing_code: string; status: string } | null;
+  error: Error | null;
+}> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from('period_closings')
+    .select('id, period_key, closing_code, status, period_start, period_end')
+    .eq('closing_type', 'MONTHLY')
+    .eq('status', 'CLOSED')
+    .lte('period_start', paymentDateIso)
+    .gt('period_end', paymentDateIso)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    return { isClosed: false, closing: null, error: new Error(error.message) };
+  }
+  if (!data) {
+    return { isClosed: false, closing: null, error: null };
+  }
+  return {
+    isClosed: true,
+    closing: {
+      id: data.id,
+      period_key: data.period_key,
+      closing_code: data.closing_code,
+      status: data.status,
+    },
+    error: null,
+  };
+}
+
+/**
+ * Voids a corporate payment in an OPEN period via void_company_payment_atomic.
+ */
+export async function voidCompanyPayment(params: {
+  paymentId: string;
+  reason: string;
+  idempotencyKey?: string | null;
+}): Promise<{ data: Record<string, unknown> | null; error: Error | null }> {
+  const trimmedReason = params.reason.trim();
+  if (trimmedReason.length < 3) {
+    return { data: null, error: new Error('El motivo de anulación es obligatorio (mínimo 3 caracteres).') };
+  }
+
+  const supabase = createClient();
+  const idempotencyKey =
+    params.idempotencyKey ||
+    `void_pay_${params.paymentId}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+
+  const { data, error } = await supabase.rpc('void_company_payment_atomic', {
+    p_payment_id: params.paymentId,
+    p_void_reason: trimmedReason,
+    p_idempotency_key: idempotencyKey,
+  });
+
+  if (error) {
+    return { data: null, error: new Error(error.message) };
+  }
+  return { data: data as Record<string, unknown>, error: null };
+}
+
+/**
+ * Executes an exceptional versioned correction of a payment belonging to a CLOSED monthly period
+ * via correct_closed_period_payment_atomic (ADMIN or SUPERADMIN).
+ */
+export async function correctClosedPeriodPayment(params: {
+  paymentId: string;
+  reason: string;
+  idempotencyKey?: string | null;
+}): Promise<{ data: Record<string, unknown> | null; error: Error | null }> {
+  const trimmedReason = params.reason.trim();
+  if (trimmedReason.length < 10) {
+    return {
+      data: null,
+      error: new Error('La justificación para rectificar un período cerrado debe tener al menos 10 caracteres.'),
+    };
+  }
+
+  const supabase = createClient();
+  const idempotencyKey =
+    params.idempotencyKey ||
+    `rectify_pay_${params.paymentId}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+
+  const { data, error } = await supabase.rpc('correct_closed_period_payment_atomic', {
+    p_payment_id: params.paymentId,
+    p_reason: trimmedReason,
+    p_idempotency_key: idempotencyKey,
+  });
+
+  if (error) {
+    return { data: null, error: new Error(error.message) };
+  }
+  return { data: data as Record<string, unknown>, error: null };
+}
+
+export interface ClosingRectificationVersion {
+  id: string;
+  closing_code: string;
+  version_number: number;
+  status: string;
+  previous_version_id: string | null;
+  closed_at: string | null;
+  reopened_at: string | null;
+  reopen_reason: string | null;
+  snapshot: {
+    period_corporate_payments: number;
+    closing_receivables: number;
+    snapshot_sha256: string;
+  } | null;
+  audit_entries: {
+    id: string;
+    action: string;
+    actor_id: string | null;
+    reason: string | null;
+    recorded_at: string;
+    metadata: Record<string, unknown> | null;
+  }[];
+}
+
+/**
+ * Retrieves all versions and rectification audit trail for a monthly period_key.
+ */
+export async function getPeriodClosingVersionsAndAudit(periodKey: string): Promise<{
+  versions: ClosingRectificationVersion[] | null;
+  error: Error | null;
+}> {
+  const supabase = createClient();
+  const { data: closings, error } = await supabase
+    .from('period_closings')
+    .select(
+      'id, closing_code, version_number, status, previous_version_id, closed_at, reopened_at, reopen_reason, period_closing_snapshots(period_corporate_payments, closing_receivables, snapshot_sha256), period_closing_audit_log(id, action, actor_id, reason, recorded_at, metadata)'
+    )
+    .eq('closing_type', 'MONTHLY')
+    .eq('period_key', periodKey)
+    .order('version_number', { ascending: true });
+
+  if (error) {
+    return { versions: null, error: new Error(error.message) };
+  }
+
+  const versions: ClosingRectificationVersion[] = (closings || []).map((row: Record<string, unknown>) => {
+    const snapArr = row.period_closing_snapshots as
+      | { period_corporate_payments: number; closing_receivables: number; snapshot_sha256: string }[]
+      | { period_corporate_payments: number; closing_receivables: number; snapshot_sha256: string }
+      | null;
+    const snap = Array.isArray(snapArr) ? snapArr[0] || null : snapArr;
+    const logs = ((row.period_closing_audit_log as ClosingRectificationVersion['audit_entries'] | null) || [])
+      .slice()
+      .sort((a, b) => String(a.recorded_at || '').localeCompare(String(b.recorded_at || '')));
+    return {
+      id: String(row.id),
+      closing_code: String(row.closing_code),
+      version_number: Number(row.version_number),
+      status: String(row.status),
+      previous_version_id: row.previous_version_id ? String(row.previous_version_id) : null,
+      closed_at: row.closed_at ? String(row.closed_at) : null,
+      reopened_at: row.reopened_at ? String(row.reopened_at) : null,
+      reopen_reason: row.reopen_reason ? String(row.reopen_reason) : null,
+      snapshot: snap
+        ? {
+            period_corporate_payments: Number(snap.period_corporate_payments),
+            closing_receivables: Number(snap.closing_receivables),
+            snapshot_sha256: String(snap.snapshot_sha256),
+          }
+        : null,
+      audit_entries: logs,
+    };
+  });
+
+  return { versions, error: null };
 }
 
 /**

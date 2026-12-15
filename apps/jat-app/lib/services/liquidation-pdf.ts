@@ -31,6 +31,9 @@ export interface LiquidationPaymentData {
   payment_method: string;
   reference_number: string;
   notes: string;
+  payment_status?: string;
+  voided_at?: string | null;
+  void_reason?: string | null;
 }
 
 export interface LiquidationCompanyData {
@@ -71,6 +74,8 @@ export async function getPaymentLiquidationData(
         reference_number,
         notes,
         payment_status,
+        voided_at,
+        void_reason,
         company:companies (
           id,
           business_name,
@@ -205,6 +210,9 @@ export async function getPaymentLiquidationData(
           payment_method: payment.payment_method || '—',
           reference_number: payment.reference_number || '—',
           notes: payment.notes || '',
+          payment_status: payment.payment_status || 'confirmed',
+          voided_at: (payment as { voided_at?: string | null }).voided_at || null,
+          void_reason: (payment as { void_reason?: string | null }).void_reason || null,
         },
         summary: {
           payment_received: Number(payment.amount || 0),
@@ -259,6 +267,19 @@ export function generatePaymentLiquidationPDF(payload: PaymentLiquidationPayload
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(253, 222, 18);
   doc.text('MOTOSERVI JUSTO A TIEMPO S.R.L. — COMPROBANTE DE LIQUIDACIÓN DE PAGO', 14, 21);
+
+  if (payload.payment.payment_status === 'voided') {
+    doc.setFillColor(220, 38, 38);
+    doc.rect(14, 33, 182, 11, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(255, 255, 255);
+    doc.text(
+      `DOCUMENTO ANULADO${payload.payment.void_reason ? ` — Motivo: ${payload.payment.void_reason.slice(0, 75)}` : ''}`,
+      18,
+      40
+    );
+  }
 
   // Document Title
   doc.setFontSize(14);

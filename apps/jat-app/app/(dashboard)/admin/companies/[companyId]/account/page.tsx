@@ -6,12 +6,17 @@ import {
   getCompanyAccountSummary, 
   getCompanyAccountMovements, 
   getPaymentAllocatedRides,
+  getPaymentPeriodClosingStatus,
+  getPeriodClosingVersionsAndAudit,
   registerCompanyPayment, 
-  registerCompanyAdjustment, 
+  registerCompanyAdjustment,
+  voidCompanyPayment,
+  correctClosedPeriodPayment,
   exportAccountStatementCSV,
   CompanyAccountSummary, 
   CompanyMovement,
-  AllocatedRideItem
+  AllocatedRideItem,
+  ClosingRectificationVersion
 } from '@/lib/services/company-account';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import {
@@ -34,7 +39,10 @@ import {
   Eye,
   FileText,
   Edit3,
-  Send
+  Send,
+  Ban,
+  ShieldAlert,
+  History
 } from 'lucide-react';
 import Link from 'next/link';
 import { StatementPdfModal } from '@/app/(dashboard)/clients/companies/[companyId]/components/StatementPdfModal';
@@ -182,6 +190,22 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
   const [adjustmentAmount, setAdjustmentAmount] = useState<number>(0);
   const [adjustmentReason, setAdjustmentReason] = useState<string>('');
 
+  // Void / Closed Period Rectification State (P0-05)
+  const [actorRole, setActorRole] = useState<string | null>(null);
+  const [voidTarget, setVoidTarget] = useState<{
+    movement: CompanyMovement;
+    isClosed: boolean;
+    closing: { id: string; period_key: string; closing_code: string; status: string } | null;
+  } | null>(null);
+  const [voidReason, setVoidReason] = useState<string>('');
+  const [voidIdempotencyKey, setVoidIdempotencyKey] = useState<string>('');
+  const [submittingVoid, setSubmittingVoid] = useState<boolean>(false);
+  const [rectifyVersionsModal, setRectifyVersionsModal] = useState<{
+    periodKey: string;
+    versions: ClosingRectificationVersion[];
+    loading: boolean;
+  } | null>(null);
+
   const handleOpenPaymentModal = () => {
     setPaymentAmount(0);
     setPaymentRef('');
@@ -215,11 +239,21 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
 
     try {
       const supabase = createClient();
-      const [sumRes, movRes, compRes] = await Promise.all([
+      const [sumRes, movRes, compRes, authRes] = await Promise.all([
         getCompanyAccountSummary(companyId),
-        getCompanyAccountMovements(companyId, startIso, endIso),
+        getCompanyAccountMovements(companyId, startIso, endIso, { includeVoided: true }),
         supabase.from('companies').select('email').eq('id', companyId).single(),
+        supabase.auth.getUser(),
       ]);
+
+      if (authRes.data.user?.id) {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', authRes.data.user.id)
+          .single();
+        if (prof?.role) setActorRole(prof.role);
+      }
 
       if (sumRes.summary) setSummary(sumRes.summary);
       if (movRes.movements) setMovements(movRes.movements);
@@ -344,6 +378,70 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
     a.download = `Estado_Cuenta_${summary.company.business_name.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const canVoidOrRectify = actorRole === 'ADMIN' || actorRole === 'SUPERADMIN';
+
+  const handleOpenVoidModal = async (movement: CompanyMovement) => {
+    setErrorMsg(null);
+    setVoidReason('');
+    setVoidIdempotencyKey(`void_${movement.id}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`);
+    const { isClosed, closing, error } = await getPaymentPeriodClosingStatus(movement.date);
+    if (error) {
+      setErrorMsg(error.message);
+      return;
+    }
+    setVoidTarget({ movement, isClosed, closing });
+  };
+
+  const handleConfirmVoidOrRectify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidTarget) return;
+    setSubmittingVoid(true);
+    setErrorMsg(null);
+    try {
+      if (voidTarget.isClosed) {
+        const { data, error } = await correctClosedPeriodPayment({
+          paymentId: voidTarget.movement.id,
+          reason: voidReason,
+          idempotencyKey: voidIdempotencyKey,
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        const code = (data?.corrected_closing_code as string) || 'V2';
+        setSuccessMsg(`Pago anulado y período ${voidTarget.closing?.period_key || ''} rectificado (${code}).`);
+      } else {
+        const { error } = await voidCompanyPayment({
+          paymentId: voidTarget.movement.id,
+          reason: voidReason,
+          idempotencyKey: voidIdempotencyKey,
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        setSuccessMsg(`Pago ${voidTarget.movement.ticket_code} anulado correctamente.`);
+      }
+      setVoidTarget(null);
+      await loadAccountData();
+    } finally {
+      setSubmittingVoid(false);
+    }
+  };
+
+  const handleOpenClosingVersions = async (dateIso: string) => {
+    const laPazDate = getLaPazDateString(new Date(dateIso));
+    const periodKey = laPazDate.slice(0, 7);
+    setRectifyVersionsModal({ periodKey, versions: [], loading: true });
+    const { versions, error } = await getPeriodClosingVersionsAndAudit(periodKey);
+    if (error) {
+      setErrorMsg(error.message);
+      setRectifyVersionsModal(null);
+      return;
+    }
+    setRectifyVersionsModal({ periodKey, versions: versions || [], loading: false });
   };
 
   return (
@@ -558,8 +656,11 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
                           </td>
 
                           <td className="py-3.5 px-4">
-                            {m.type === 'PAGO' && (
+                            {m.type === 'PAGO' && m.payment_status !== 'voided' && (
                               <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded text-[10px]">PAGO</span>
+                            )}
+                            {m.type === 'PAGO' && m.payment_status === 'voided' && (
+                              <span className="px-2 py-0.5 bg-rose-100 text-rose-800 border border-rose-300 font-bold rounded text-[10px]">ANULADO</span>
                             )}
                             {m.type === 'AJUSTE' && (
                               <span className="px-2 py-0.5 bg-purple-100 text-purple-800 border border-purple-300 font-bold rounded text-[10px]">AJUSTE</span>
@@ -575,23 +676,48 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <p className="text-slate-900">{m.notes}</p>
+                            <p className={m.payment_status === 'voided' ? 'text-rose-700 line-through' : 'text-slate-900'}>{m.notes}</p>
                             {m.payment_method && <span className="text-[10px] text-slate-500 block font-mono">Método: {m.payment_method}</span>}
+                            {m.payment_status === 'voided' && m.void_reason && (
+                              <span className="text-[10px] text-rose-700 block font-medium">Anulado: {m.void_reason}</span>
+                            )}
                           </td>
 
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
+                          <td className={`py-3.5 px-4 text-right font-mono font-bold ${m.payment_status === 'voided' ? 'text-rose-600 line-through' : 'text-slate-900'}`}>
                             {m.type === 'PAGO' ? `- Bs. ${m.amount.toFixed(2)}` : m.type === 'AJUSTE' ? `Bs. ${m.amount.toFixed(2)}` : `+ Bs. ${m.amount.toFixed(2)}`}
                           </td>
 
                           <td className="py-3.5 px-4 text-right print:hidden">
                             {m.type === 'PAGO' ? (
-                              <button
-                                onClick={() => handleOpenPaymentDetail(m)}
-                                className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Ver Tickets</span>
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  onClick={() => handleOpenPaymentDetail(m)}
+                                  className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Ver Tickets</span>
+                                </button>
+                                {canVoidOrRectify && m.payment_status !== 'voided' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenVoidModal(m)}
+                                    className="inline-flex items-center gap-1 text-[11px] text-rose-700 hover:text-rose-900 font-semibold bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg border border-rose-200 transition-colors"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>Anular</span>
+                                  </button>
+                                )}
+                                {canVoidOrRectify && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenClosingVersions(m.date)}
+                                    title="Historial de versiones de cierre del período"
+                                    className="inline-flex items-center gap-1 text-[11px] text-slate-700 hover:text-slate-900 font-semibold bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded-lg border border-slate-200 transition-colors"
+                                  >
+                                    <History className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-slate-400 text-[10px]">—</span>
                             )}
@@ -1018,6 +1144,119 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
             loadAccountData();
           }}
         />
+      )}
+
+      {/* MODAL: ANULACIÓN ORDINARIA / CORRECCIÓN EXCEPCIONAL DE PERÍODO CERRADO (P0-05) */}
+      {voidTarget && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#334155]">
+              <div className="flex items-center gap-2">
+                <div className={`p-2 rounded-lg border ${voidTarget.isClosed ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' : 'bg-rose-500/10 text-rose-400 border-rose-500/30'}`}>
+                  {voidTarget.isClosed ? <ShieldAlert className="w-5 h-5" /> : <Ban className="w-5 h-5" />}
+                </div>
+                <h3 className="text-base font-bold text-white">
+                  {voidTarget.isClosed ? 'Corrección Excepcional de Período Cerrado' : 'Anular Pago Corporativo'}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setVoidTarget(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {voidTarget.isClosed && voidTarget.closing && (
+              <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-200 space-y-1">
+                <p className="font-bold">Período afectado: {voidTarget.closing.period_key} ({voidTarget.closing.closing_code} — {voidTarget.closing.status})</p>
+                <p>El snapshot original permanecerá intacto como histórico (REOPENED) y se generará una nueva versión cerrada del mismo período contable.</p>
+              </div>
+            )}
+
+            <div className="p-3 bg-[#0F172A] border border-[#334155] rounded-xl text-xs text-slate-300 space-y-1">
+              <p><span className="text-slate-400">Pago:</span> <span className="font-mono font-bold text-white">{voidTarget.movement.ticket_code}</span></p>
+              <p><span className="text-slate-400">Importe:</span> <span className="font-mono font-bold text-white">Bs. {voidTarget.movement.amount.toFixed(2)}</span></p>
+              <p><span className="text-slate-400">Fecha:</span> {new Date(voidTarget.movement.date).toLocaleString('es-BO')}</p>
+            </div>
+
+            <form onSubmit={handleConfirmVoidOrRectify} className="space-y-4">
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {voidTarget.isClosed ? 'Justificación obligatoria (mín. 10 caracteres)' : 'Motivo obligatorio de anulación (mín. 3 caracteres)'}
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  minLength={voidTarget.isClosed ? 10 : 3}
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder="Explique detalladamente el motivo de la anulación..."
+                  className="w-full px-3 py-2 bg-[#0F172A] border border-[#334155] rounded-xl text-xs text-white focus:outline-none focus:border-rose-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVoidTarget(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingVoid}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  {submittingVoid && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{voidTarget.isClosed ? 'Confirmar Corrección Versionada' : 'Confirmar Anulación'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: HISTORIAL DE VERSIONES Y CORRECCIONES DEL PERÍODO */}
+      {rectifyVersionsModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-[#1E293B] border border-[#334155] rounded-2xl w-full max-w-2xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#334155]">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <History className="w-5 h-5 text-sky-400" />
+                <span>Versiones de Cierre — Período {rectifyVersionsModal.periodKey}</span>
+              </h3>
+              <button type="button" onClick={() => setRectifyVersionsModal(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {rectifyVersionsModal.loading ? (
+              <div className="py-8 flex justify-center"><Loader2 className="w-6 h-6 animate-spin text-sky-400" /></div>
+            ) : rectifyVersionsModal.versions.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 text-center">No existen cierres mensuales registrados para este período (período abierto).</p>
+            ) : (
+              <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+                {rectifyVersionsModal.versions.map((v) => (
+                  <div key={v.id} className="p-3 bg-[#0F172A] border border-[#334155] rounded-xl text-xs text-slate-300 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-white">{v.closing_code} (V{v.version_number})</span>
+                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${v.status === 'CLOSED' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>{v.status}</span>
+                    </div>
+                    {v.snapshot && (
+                      <p className="font-mono text-[11px] text-slate-400">
+                        Cobros: Bs. {v.snapshot.period_corporate_payments.toFixed(2)} · CxC Cierre: Bs. {v.snapshot.closing_receivables.toFixed(2)}
+                      </p>
+                    )}
+                    {v.reopen_reason && <p className="text-amber-300 text-[11px]">Motivo reapertura: {v.reopen_reason}</p>}
+                    {v.audit_entries.map((a) => (
+                      <p key={a.id} className="text-[11px] text-slate-400">
+                        [{a.action}] {new Date(a.recorded_at).toLocaleString('es-BO')} — {a.reason || 'Sin motivo'}
+                      </p>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

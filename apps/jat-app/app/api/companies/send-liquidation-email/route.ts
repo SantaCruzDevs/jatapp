@@ -60,12 +60,19 @@ export async function POST(req: Request) {
     // 3. Fetch payment details
     const { data: payment, error: payErr } = await supabase
       .from('company_payments')
-      .select('id, amount, applied_amount, overpayment_amount, payment_date, payment_method, reference_number')
+      .select('id, amount, applied_amount, overpayment_amount, payment_date, payment_method, reference_number, payment_status')
       .eq('id', payment_id)
       .single();
 
     if (payErr || !payment) {
       return NextResponse.json({ success: false, error: 'Pago no encontrado.' }, { status: 404 });
+    }
+
+    if (payment.payment_status === 'voided') {
+      return NextResponse.json(
+        { success: false, error: 'No se puede enviar un comprobante vigente para un pago anulado.' },
+        { status: 400 }
+      );
     }
 
     // 4. Send email with PDF attachment via Resend API
