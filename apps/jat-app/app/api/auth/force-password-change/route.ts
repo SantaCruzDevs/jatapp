@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 import { requireActiveApiUser } from '@/lib/auth/require-active-user';
@@ -7,23 +6,25 @@ import { validatePasswordComplexity } from '@/lib/utils/password-generator';
 
 /**
  * POST /api/auth/force-password-change
- * Endpoint seguro para que un usuario complete su cambio obligatorio de contraseña.
+ * Endpoint seguro Dual Transport (cookie Web o Bearer móvil D-055) para que un
+ * usuario complete su cambio obligatorio de contraseña.
  * Desmarca must_change_password = false únicamente en el servidor tras la confirmación de GoTrue.
  */
 export async function POST(request: NextRequest) {
   try {
-    // 1. Autenticar solicitante y verificar cuenta activa + token_valid_after
-    const activeCheck = await requireActiveApiUser('api/auth/force-password-change');
+    // 1. Autenticar solicitante (Dual Transport: Bearer o Cookie) y verificar cuenta activa + token_valid_after
+    const activeCheck = await requireActiveApiUser('api/auth/force-password-change', request);
     if (!activeCheck.ok) {
       return activeCheck.response;
     }
 
-    const supabaseServer = await createServerClient();
-    const {
-      data: { user },
-    } = await supabaseServer.auth.getUser();
+    const userId = activeCheck.ctx.userId;
+    const supabaseAdmin = activeCheck.supabaseAdmin;
 
-    if (!user) {
+    const { data: authUserData, error: authUserErr } = await supabaseAdmin.auth.admin.getUserById(userId);
+    const user = authUserData?.user;
+
+    if (authUserErr || !user) {
       return NextResponse.json({ error: 'Sesión no válida o expirada. Por favor inicie sesión nuevamente.' }, { status: 401 });
     }
 
@@ -90,8 +91,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 5. Instanciar cliente administrativo con Service Role (Server-Side)
-    // Original: const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL; (sin validación de entorno, permitía conexión administrativa accidental a Producción)
+    // 5. Validar configuración de servidor para cliente aislado de verificación
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ? assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/auth/force-password-change') : undefined;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -103,19 +103,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const supabaseAdmin = createAdminClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
-
     // 6. Determinar identificador de autenticación (email) y verificar contraseña actual contra GoTrue
-    let userEmail = user.email;
-    if (!userEmail) {
-      const { data: authUserData } = await supabaseAdmin.auth.admin.getUserById(user.id);
-      userEmail = authUserData?.user?.email;
-    }
+    const userEmail = user.email;
 
     if (!userEmail) {
       return NextResponse.json({ error: 'El usuario no posee un identificador de correo válido.' }, { status: 400 });

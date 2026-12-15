@@ -7,6 +7,8 @@ export interface ActiveSessionContext {
   userId: string;
   role: UserRole;
   isActive: boolean;
+  accessToken: string | null;
+  transport: 'bearer' | 'cookie';
 }
 
 const VALID_ROLES: ReadonlySet<string> = new Set([
@@ -43,40 +45,80 @@ export function isTokenIssuedBeforeCutoff(
 }
 
 /**
- * Valida en rutas /api/* que el usuario esté autenticado, su perfil exista,
- * su cuenta esté activa (`is_active !== false`) y su JWT no sea anterior a `token_valid_after`.
+ * Valida en rutas /api/* que el usuario esté autenticado (cookie Web o Bearer móvil D-055),
+ * su perfil exista, su cuenta esté activa (`is_active !== false`) y su JWT no sea anterior
+ * a `token_valid_after`.
  */
-export async function requireActiveApiUser(context: string): Promise<
+export async function requireActiveApiUser(
+  context: string,
+  req?: Request
+): Promise<
   | { ok: true; ctx: ActiveSessionContext; supabaseAdmin: ReturnType<typeof createValidatedAdminClient> }
   | { ok: false; response: NextResponse }
 > {
-  const supabaseServer = await createServerClient();
-  const {
-    data: { user },
-    error: authErr,
-  } = await supabaseServer.auth.getUser();
-
-  if (authErr || !user) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: 'Usuario no autenticado. Inicie sesión.' }, { status: 401 }),
-    };
-  }
-
-  const {
-    data: { session },
-  } = await supabaseServer.auth.getSession();
-
   const supabaseAdmin = createValidatedAdminClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL,
     process.env.SUPABASE_SERVICE_ROLE_KEY,
     context
   );
 
+  const authHeader = req?.headers.get('authorization')?.trim() || '';
+  const hasBearer = /^Bearer\s+/i.test(authHeader);
+
+  let userId: string | null = null;
+  let accessToken: string | null = null;
+  let transport: 'bearer' | 'cookie' = 'cookie';
+
+  if (hasBearer) {
+    transport = 'bearer';
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (!bearerToken) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: 'Token Bearer inválido o vacío.' }, { status: 401 }),
+      };
+    }
+
+    const {
+      data: { user },
+      error: bearerErr,
+    } = await supabaseAdmin.auth.getUser(bearerToken);
+
+    if (bearerErr || !user) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: 'Token de acceso inválido o expirado.' }, { status: 401 }),
+      };
+    }
+
+    userId = user.id;
+    accessToken = bearerToken;
+  } else {
+    const supabaseServer = await createServerClient();
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabaseServer.auth.getUser();
+
+    if (authErr || !user) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: 'Usuario no autenticado. Inicie sesión.' }, { status: 401 }),
+      };
+    }
+
+    const {
+      data: { session },
+    } = await supabaseServer.auth.getSession();
+
+    userId = user.id;
+    accessToken = session?.access_token ?? null;
+  }
+
   const { data: profile, error: profErr } = await supabaseAdmin
     .from('profiles')
     .select('role, is_active, token_valid_after')
-    .eq('id', user.id)
+    .eq('id', userId)
     .single();
 
   if (profErr) {
@@ -112,7 +154,7 @@ export async function requireActiveApiUser(context: string): Promise<
     };
   }
 
-  const iat = decodeJwtIatSeconds(session?.access_token);
+  const iat = decodeJwtIatSeconds(accessToken);
   if (isTokenIssuedBeforeCutoff(iat, profile.token_valid_after)) {
     return {
       ok: false,
@@ -126,9 +168,11 @@ export async function requireActiveApiUser(context: string): Promise<
   return {
     ok: true,
     ctx: {
-      userId: user.id,
+      userId,
       role: profile.role as UserRole,
       isActive: true,
+      accessToken,
+      transport,
     },
     supabaseAdmin,
   };
