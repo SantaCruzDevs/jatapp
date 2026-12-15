@@ -4,10 +4,10 @@
 > **Protocolo IDP obligatorio:** `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` (consultar `IMPLEMENTATION_INVENTORY.md` + código/DB real) → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`.
 
 - **Fecha de generación:** 2026-12-15
-- **Baseline y estado Git confirmado:** Rama `staging` @ `e744ff56b5e61a7acbabcaba537a65cf2653df45` (`origin/staging` sincronizada `0/0`). Cambios locales sin commit: `apps/jat-app/lib/services/drivers.ts`, `20261215000001_f03_a_reactivate_driver_hardening.sql`, su rollback seguro, `test_f03_a_reactivate_driver_hardening.mjs`, y documentos en `AIProjectMemory/` (preservando archivos preexistentes `BLOCK4A_*`, `lab/`, `scratch/`, `d052_*`).
+- **Baseline y estado Git confirmado:** Rama `staging` @ `f9fc45b0dbee106384242ae5f00e245e5b56df31` (`origin/staging` en `f9fc45b`). Cambios locales sin commit: migración/rollback/test de **BLOQUE B** (`20261215000002_*`, `test_f03_b_*`) y documentación `AIProjectMemory/` (preservando archivos preexistentes `BLOCK4A_*`, `lab/`, `scratch/`, `d052_*`).
 - **Estado de ambientes:**
-  - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** PostgreSQL 17.12, **`78/78`** migraciones aplicadas hasta `20261215000001_f03_a_reactivate_driver_hardening.sql` (`FASE 03 / BLOQUE A`).
-  - **Vercel Preview:** `dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr` (`Ready`, aún sin el cambio local de `drivers.ts`).
+  - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** PostgreSQL 17.12, **`79/79`** migraciones aplicadas hasta `20261215000002_f03_b_rpc_authorization_hardening.sql` (`FASE 03 / BLOQUE B`).
+  - **Vercel Preview:** `dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` (`Ready` sobre `f9fc45b`), alias `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`, tráfico runtime confirmado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co`.
   - **Supabase Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** **NO TOCADOS / INTACTOS (`D-030`)**. Prohibido conectarse o aplicar migraciones en Producción.
 
 ---
@@ -34,15 +34,16 @@
 - **Staging (`sfasatzcowqwrtgsbagh`, `2026-12-15T15:10:26Z`):**
   - Migración `20261215000001` aplicada y registrada (`78/78`). `proowner = postgres`, `proconfig = ["search_path=public, pg_temp"]`, `proacl = {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}`.
   - `7/7` pruebas SQL con `ROLLBACK` (`PASS`): `SUPERADMIN` activo + independencia de cuenta, y rechazo `42501` para `DRIVER`, `CLIENT_USER`, `OPERATOR`, cuenta inactiva, JWT revocado y `anon`. Cuenta `SUPERADMIN` intacta.
-  - HTTP real (`POST /rest/v1/rpc/reactivate_driver`): `anon` → `401` (`42501`); `service_role` (UUID inexistente) → `400` (`P0001`).
-- **Dictamen Bloque A:** **`STAGING_BLOQUE_A_PARTIAL`** — BD Staging protegida; pendiente commit/deploy a Vercel Preview de `drivers.ts` + prueba HTTP con JWT `DRIVER`/`SUPERADMIN` y E2E `/drivers`.
+  - HTTP real (`POST /rest/v1/rpc/reactivate_driver`): `anon` → `401` (`42501`); **`DRIVER` JWT → `403` (`42501`)**; **`OPERATOR` JWT → `403` (`42501`)**; `service_role` (UUID inexistente) → `400` (`P0001`).
+  - Vercel Preview `/drivers` (`SUPERADMIN` sobre `Moto 20`): HTTP `200`, `POST /rest/v1/rpc/reactivate_driver` → `200` (sin fallback), `0` errores consola/500; `Moto 20` restaurado a `available` / `#20` (`available=20`, `baja=0`, `profiles` intacto).
+- **Dictamen Bloque A:** **`STAGING_BLOQUE_A_PASS`** — `SEC-F02-01` cerrada y verificada de extremo a extremo en Staging (`sfasatzcowqwrtgsbagh` + Preview `dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u`).
 
 ---
 
 ## 3. Estado de FASE 03 (Bloques B–F Pendientes) y Siguiente Paso
 
 - **Bloques pendientes (`FASE03_REMEDIATION_DESIGN.md` / `FASE03_REMEDIATION_TEST_PLAN.md`):**
-  - **Bloque B:** Endurecer `assign_ride_driver_atomic`, `update_ride_status_atomic`, `request_ride_surcharge_atomic`, `create_driver_settlement_atomic` (`is_active_account()`, quitar `COALESCE(..., 'OPERATOR')`, preservar 80/20).
+  - **Bloque B (`FASE03_BLOQUE_B_STAGING_PASS` + `FASE03_BLOQUE_B_WEB_PASS_ANDROID_PENDING` — `79/79`):** `20261215000002_f03_b_rpc_authorization_hardening.sql` (`B404839D...`) aplicada en Staging (`2026-12-15T16:32:54Z`). **PASS:** PostgreSQL/RPC, PostgREST HTTP (`15/15`), contrato `D-055` HTTP (`403`/`42501` en carrera ajena y cuenta inactiva) y Web smoke test (`/operations`, `/driver` HTTP `200`). **PENDIENTE:** E2E operativo Web con `OPERATOR`/`DRIVER` y E2E Flutter (`apps/jat-driver` no existe). Producción intacta; esperando autorización para **BLOQUE C**.
   - **Bloque C:** Restringir `ride_timeline_insert_policy` a Central y limpiar políticas residuales de `driver_settlement_items`.
   - **Bloque D:** Publicar `public.rides` en `supabase_realtime` (`REPLICA IDENTITY DEFAULT`).
   - **Bloque E:** FCM Transactional Outbox (`user_device_tokens`, `notification_outbox` con `FOR UPDATE SKIP LOCKED`) + Dual Transport `D-055`.

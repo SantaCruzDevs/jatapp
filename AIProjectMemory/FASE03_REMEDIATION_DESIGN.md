@@ -5,8 +5,9 @@
 - **Base verificada:** Supabase Staging `sfasatzcowqwrtgsbagh` (`STAGING_VERIFICATION_RESULTS_2026-12-15.md`), `SECURITY_DEEP_DIVE_DRIVER_FASE02.md`, `REALTIME_ARCHITECTURE_DISCOVERY.md`
 - **Decisiones respetadas:** `D-055` (Dual Transport), `D-056` (Opción A asignación directa), `D-060` (seguridad PostgreSQL, sin `advance_ride_status`, sin `service_role` ni lógica financiera 80/20 en Flutter), preservación 80/20 y aislamiento `REQUESTER`/`DRIVER`.
 - **Estado:**
-  - **BLOQUE A (`SEC-F02-01`):** **DISEÑADO → IMPLEMENTADO LOCALMENTE → VALIDADO EN PG17 → APLICADO EN STAGING (`2026-12-15`, `78/78`, `STAGING_BLOQUE_A_PARTIAL` por `drivers.ts` local pendiente de deploy Preview)**.
-  - **BLOQUES B–F:** **SOLO DISEÑO** (pendientes de autorización; cero cambios en código, migraciones o Staging/Producción).
+  - **BLOQUE A (`SEC-F02-01`):** **COMPLETADO EN STAGING (`2026-12-15`, `78/78`, `STAGING_BLOQUE_A_PASS`)**.
+  - **BLOQUE B (`SEC-F02-02`, `SEC-F02-03`, `NULL NOT IN`):** **IMPLEMENTADO LOCALMENTE Y VALIDADO EN PG17 (`FASE03_BLOQUE_B_LOCAL_PG17_PASS`, `2026-12-15`; pendiente de autorización para Staging)**.
+  - **BLOQUES C–F:** **SOLO DISEÑO** (pendientes de autorización; cero cambios en código, migraciones o Staging/Producción).
 
 ---
 
@@ -30,7 +31,7 @@ Reutilizar **`public.is_active_account()`** y **`public.get_user_role()`** (`202
 
 Toda RPC endurecida debe clasificar el contexto de invocación exactamente en estas **4 ramas**:
 1. **Usuario autenticado (`auth.uid() IS NOT NULL`):** Exigir `public.is_active_account() IS TRUE` y `public.get_user_role() IN (<roles_permitidos>)`; si falla, `RAISE EXCEPTION ... USING ERRCODE = '42501'`.
-2. **Backend `service_role` (`auth.uid() IS NULL AND auth.role() = 'service_role'`):** Permitido **únicamente** en las RPCs administrativas que explícitamente admitan llamadas internas de servidor (`reactivate_driver`, `assign_ride_driver_atomic`, `update_ride_status_atomic`, `create_driver_settlement_atomic`).
+2. **Backend `service_role` (`auth.uid() IS NULL AND auth.role() = 'service_role'`):** Permitido **únicamente** en `reactivate_driver` (BLOQUE A). En las **4 RPCs de BLOQUE B** (`assign_ride_driver_atomic`, `update_ride_status_atomic`, `request_ride_surcharge_atomic`, `create_driver_settlement_atomic`), por principio de **mínimo privilegio** (sin consumidores `service_role` existentes), se **revoca `EXECUTE` a `service_role`** y se rechaza `auth.uid() IS NULL` con `42501`. Si en el futuro se requiere automatización de servidor, deberá diseñarse un contrato explícito de identidad de sistema, autorización y auditoría.
 3. **`anon` (`auth.role() = 'anon'` o sin JWT):** Rechazo doble (`REVOKE EXECUTE FROM PUBLIC, anon` + rechazo `42501` en cuerpo).
 4. **Contexto no reconocido (cualquier otro estado, p. ej. `auth.uid() IS NULL` con `auth.role() IS DISTINCT FROM 'service_role'`):** Rechazo fail-closed (`RAISE EXCEPTION ... USING ERRCODE = '42501'`).
 
@@ -66,11 +67,13 @@ Toda RPC endurecida debe clasificar el contexto de invocación exactamente en es
 | RPC | Admite `service_role` (`auth.uid() IS NULL`) | Auth & Activo (`is_active_account`) | Roles Permitidos (`auth.uid() NOT NULL`) | Ownership / Estado | `EXECUTE` |
 | :--- | :---: | :--- | :--- | :--- | :--- |
 | **`set_driver_availability_atomic`** | **No** *(rechaza `auth.uid() IS NULL`)* | Ya implementado (`auth.uid()` + `is_active_account()`) | `DRIVER` | `drivers.profile_id = auth.uid()` `FOR UPDATE`; `!= baja`; 0 activas | `authenticated, service_role` |
-| **`assign_ride_driver_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | **Agregar** `is_active_account()` | `SUPERADMIN, ADMIN, SUPERVISOR, OPERATOR` *(quitar `COALESCE(..., 'OPERATOR')`)* | `rides` `pending`; `drivers` `!= baja/offline`, cupo `< 2` | `authenticated, service_role` |
-| **`update_ride_status_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | **Agregar** `is_active_account()` | Central + `DRIVER` *(quitar `COALESCE(..., 'OPERATOR')`; rechazar `CLIENT_USER`)* | Si `DRIVER`: `driver_id` propio; no `assigned->completed`; no `cancelled`; 1 `ontheway` | `authenticated, service_role` |
-| **`request_ride_surcharge_atomic`** | **No** *(rechaza `auth.uid() IS NULL`)* | **Agregar** `auth.uid() IS NOT NULL` + `is_active_account()` | `DRIVER` | `driver_id` propio; `assigned`/`ontheway`; `surcharge_status IS NULL` | `authenticated, service_role` |
+| **`assign_ride_driver_atomic`** | **No** *(rechaza `service_role` y `auth.uid() IS NULL`; `REVOKE service_role`)* | **Agregar** `is_active_account()` | `SUPERADMIN, ADMIN, SUPERVISOR, OPERATOR` *(quitar `COALESCE(..., 'OPERATOR')`)* | `rides` `pending`; `drivers` `!= baja/offline`, cupo `< 2` | `authenticated` |
+| **`update_ride_status_atomic`** | **No** *(rechaza `service_role` y `auth.uid() IS NULL`; `REVOKE service_role`)* | **Agregar** `is_active_account()` | Central + `DRIVER` *(quitar `COALESCE(..., 'OPERATOR')`; rechazar `CLIENT_USER`)* | Si `DRIVER`: `driver_id` propio; no `assigned->completed`; no `cancelled`; 1 `ontheway` | `authenticated` |
+| **`request_ride_surcharge_atomic`** | **No** *(rechaza `service_role` y `auth.uid() IS NULL`; `REVOKE service_role`)* | **Agregar** `auth.uid() IS NOT NULL` + `is_active_account()` | `DRIVER` | `driver_id` propio; `assigned`/`ontheway`; `surcharge_status IS NULL` | `authenticated` |
 | **`sync_offline_ride_atomic`** | **No** (`exec_service_role = f`) | Ya implementado (`is_active_account()`) | `SUPERADMIN..OPERATOR` | `ride_offline_origins` + `p_expected_revision` + `p_local_seq` | `authenticated` |
-| **`create_driver_settlement_atomic`** | **Sí** *(solo `auth.role() = 'service_role'`)* | Vía `get_user_role()` (`is_active_account()`); validar contexto explícito | `SUPERADMIN, ADMIN, SUPERVISOR` | Central liquida `completed` `is_settled=false` (80/20 intacto) | `authenticated, service_role` |
+| **`create_driver_settlement_atomic`** | **No** *(rechaza `service_role` y `auth.uid() IS NULL`; `REVOKE service_role`)* | **Corregir** `NULL NOT IN` + `is_active_account()` vía `get_user_role()` | `SUPERADMIN, ADMIN, SUPERVISOR` | Central liquida `completed` `is_settled=false` (80/20 + idempotencia intactos) | `authenticated` |
+
+> **Hallazgo crítico `BLOQUE B` (`create_driver_settlement_atomic` — `20261123000002:201`):** `IF v_user_role NOT IN ('SUPERADMIN', 'ADMIN', 'SUPERVISOR')` omite el rechazo cuando `get_user_role()` retorna `NULL` (cuenta inactiva, JWT revocado, perfil ausente o `service_role`), porque `NULL NOT IN (...)` evalúa a `UNKNOWN` en SQL. Debe reemplazarse por validación explícita con `v_user_role IS NULL OR v_user_role NOT IN (...)` y `ERRCODE = '42501'`. **Rollback seguro Bloque B (validado solo en PG17 `DB_RB`):** restaura definiciones de `20261009120001`, `20261125000002`, `20261029000001` y `20261123000002` con `REVOKE ALL FROM PUBLIC, anon, authenticated, service_role;` (sin reabrir permisos vulnerables; deja temporalmente indisponibles despacho, estados, recargos y liquidaciones hasta aplicar *forward-fix*).
 
 ---
 
@@ -147,7 +150,7 @@ Cada migración (Bloques **A–F**) debe incluir su script `*_rollback.sql` veri
 | Orden | Bloque | Migraciones / Archivos | Dependencias | Rollback |
 | :---: | :---: | :--- | :--- | :--- |
 | **1** | **A** | Migración A (`reactivate_driver`) + `lib/services/drivers.ts` | Ninguna | Rollback funcional seguro: fn `20261006000000`, owner, `search_path`, manteniendo `REVOKE PUBLIC, anon, authenticated` y `GRANT service_role` *(restauración histórica `PUBLIC:EXECUTE` solo excepcional)* |
-| **2** | **B** | Migración B (`assign`, `update_status`, `request_surcharge`, `create_settlement`) | Bloque A | Restaurar 4 fns, owners, `search_path` y ACL previas |
+| **2** | **B** | Migración B (`assign`, `update_status`, `request_surcharge`, `create_settlement`) | Bloque A | Rollback seguro (`DB_RB`): restaurar 4 fns, owners, `search_path` y `REVOKE PUBLIC, anon, authenticated, service_role` *(solo forward-fix)* |
 | **3** | **C** | Migración C (`ride_timeline_insert_policy` + drop residual `driver_settlement_items`) | Bloque B | Restaurar políticas `20261202000002` y `20260911000002` |
 | **4** | **D** | Migración D (`supabase_realtime` `public.rides`) + `operations/page.tsx` | Ninguna | `DROP TABLE public.rides` de `supabase_realtime` + restaurar `operations/page.tsx` |
 | **5** | **E** | Migración E (`user_device_tokens`, `notification_outbox`) + BFF/Outbox worker | Bloques B, D, `D-055` | `DROP TABLE` outbox/tokens + revertir BFF |

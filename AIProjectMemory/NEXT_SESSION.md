@@ -1,9 +1,9 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-15T11:15:00-04:00`
-- **Hash completo de `HEAD`:** `e744ff56b5e61a7acbabcaba537a65cf2653df45`
-- **Rama actual:** `staging` (`origin/staging` sincronizada `0/0` en `e744ff56b5e61a7acbabcaba537a65cf2653df45`; cambios locales sin commit en `apps/jat-app/lib/services/drivers.ts`, migración/rollback/test de Bloque A y `AIProjectMemory/`, más archivos untracked preexistentes `BLOCK4A_*` / `lab/` / `scratch/` / `d052_*` preservados)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`78/78`** migraciones hasta **`20261215000001_f03_a_reactivate_driver_hardening.sql`**) + Vercel Preview (`dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr` `Ready`, aún sin `drivers.ts` local de Bloque A); entorno local Flutter `3.50.3` / Dart `3.14.3` / emulador Android 17 API 37 validado; Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+- **Última actualización:** `2026-12-15T12:45:00-04:00`
+- **Hash completo de `HEAD`:** `f9fc45b0dbee106384242ae5f00e245e5b56df31`
+- **Rama actual:** `staging` (`origin/staging` en `f9fc45b0dbee106384242ae5f00e245e5b56df31`; cambios locales sin commit: migración/rollback/test de **BLOQUE B** ya aplicada en Staging + documentación `AIProjectMemory/`, más archivos untracked preexistentes `BLOCK4A_*` / `lab/` / `scratch/` / `d052_*` preservados)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`79/79`** migraciones hasta **`20261215000002_f03_b_rpc_authorization_hardening.sql`**) + Vercel Preview (`dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` `Ready` sobre `f9fc45b`); entorno local Flutter `3.50.3` / Dart `3.14.3` / emulador Android 17 API 37 validado; Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
@@ -14,15 +14,17 @@
 > `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`
 > Consultar siempre [IMPLEMENTATION_INVENTORY.md](IMPLEMENTATION_INVENTORY.md) y verificar código/migraciones reales antes de diseñar o proponer cambios (regla permanente: nunca rediseñar mecanismos ya existentes como el versionado nativo de `period_closings`).
 
-> **RESUMEN VIGENTE (`2026-12-15` — `FASE 03 / BLOQUE A` aplicado en Staging: `STAGING_BLOQUE_A_PARTIAL` | `BLOQUES B–F` pendientes):**
+> **RESUMEN VIGENTE (`2026-12-15` — `FASE 03 / BLOQUE A`: `STAGING_BLOQUE_A_PASS` | `BLOQUE B`: `FASE03_BLOQUE_B_STAGING_PASS` | `BLOQUES C–F` pendientes):**
+> - **FASE 03 / BLOQUE B (`FASE03_BLOQUE_B_STAGING_PASS` + `FASE03_BLOQUE_B_WEB_PASS_ANDROID_PENDING` — `79/79`):**
+>   - Aplicada `20261215000002_f03_b_rpc_authorization_hardening.sql` (`B404839D...`) en `sfasatzcowqwrtgsbagh` (`2026-12-15T16:32:54Z`). **PASS:** PostgreSQL/RPC (`ROLLBACK`), PostgREST HTTP (`15/15`), contrato `D-055` HTTP (`access_token`/`refresh_token`, RLS `0`/`1`, `403`/`42501`) y Web smoke test (`/operations`, `/driver` HTTP `200`). **PENDIENTE:** E2E operativo con `OPERATOR`, E2E operativo con `DRIVER` y E2E Flutter (`apps/jat-driver` aún no existe).
 > - **FASE 03 / BLOQUE A (`D-061` / `SEC-F02-01`):**
->   - **Staging DB (`sfasatzcowqwrtgsbagh`):** Migración `20261215000001_f03_a_reactivate_driver_hardening.sql` aplicada (`78/78`). `public.reactivate_driver(uuid)` endurecida con `REVOKE PUBLIC, anon` + `GRANT authenticated, service_role`, 4 ramas de autorización sin `current_user = 'postgres'`, `is_active_account()`, RBAC `SUPERADMIN | ADMIN | SUPERVISOR`, e independencia `drivers.status` vs `profiles.is_active`. `7/7` pruebas SQL (`ROLLBACK`) `PASS` y HTTP real `anon=401` (`42501`) / `service_role=400` (`P0001`) `PASS`. Cuenta `SUPERADMIN` intacta.
->   - **Local validado:** PG17 `DB`+`DB_RB` (`F03_BLOQUE_A_PG17_ALL_PASS` con rollback funcional seguro revocando `PUBLIC`, `anon` y `authenticated` sobre definición histórica), `tsc`, `lint` (`0` errores) y `next build` `PASS`.
->   - **Pendiente de Bloque A:** Commit/push/despliegue en Vercel Preview de `apps/jat-app/lib/services/drivers.ts` (y migración/rollback) + prueba HTTP con JWT real (`DRIVER`/`SUPERADMIN`) y E2E en `/drivers` (hoy `0` conductores en `'baja'` en Staging).
-> - **Riesgos pendientes:** (1) `drivers/page.tsx:798,823` incluye `'CEO'` en el filtro UI (propuesta mínima documentada, no aplicada); (2) `BLOQUES B–F` pendientes (`SEC-F02-02..06`, `RT-F02-01..02`, Outbox FCM, RPCs Android).
+>   - **Staging DB (`sfasatzcowqwrtgsbagh`):** Migración `20261215000001_f03_a_reactivate_driver_hardening.sql` aplicada (`78/78`). `7/7` pruebas SQL (`ROLLBACK`) `PASS` y HTTP real `anon=401`, **`DRIVER=403` (`42501`)**, **`OPERATOR=403` (`42501`)**, `service_role=400` (`P0001`) `PASS`. Cuenta `SUPERADMIN` intacta.
+>   - **Vercel Preview (`dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u`):** Verificado `Ready` sobre `f9fc45b`; E2E `/drivers` con `SUPERADMIN` sobre `Moto 20` (`650ff093-...`) ejecutó `POST /rest/v1/rpc/reactivate_driver` (`200`, sin fallback, `status=available`, `movil=20`, `0` errores consola/500, tráfico exclusivo a `sfasatzcowqwrtgsbagh`) y restauró estado original (`available = 20`, `baja = 0`, `profiles` intacto).
+>   - **Local validado:** PG17 `DB`+`DB_RB` (`F03_BLOQUE_A_PG17_ALL_PASS` con rollback funcional seguro), `tsc`, `lint` (`0` errores) y `next build` `PASS`.
+> - **Riesgos pendientes:** (1) `drivers/page.tsx:798,823` incluye `'CEO'` en el filtro UI (propuesta mínima documentada, no aplicada); (2) `BLOQUES C–F` pendientes (`SEC-F02-04..06`, `RT-F02-01..02`, Outbox FCM, RPCs Android).
 > - **SIGUIENTE ACCIÓN RECOMENDADA:**
->   1. Leer `AGENTS.md`, `DECISIONS.md` (`D-055..D-061`), `FASE03_REMEDIATION_DESIGN.md`, `FASE03_REMEDIATION_TEST_PLAN.md` y `FASE03_BLOQUE_A_STAGING_DEPLOYMENT_REPORT.md`.
->   2. Solicitar autorización para commit/push a `origin/staging` de Bloque A (desplegar `drivers.ts` en Vercel Preview y completar prueba E2E `/drivers`) **o** autorizar implementación local + PG17 de **BLOQUE B** (RPCs de negocio).
+>   1. Leer `AGENTS.md`, `DECISIONS.md`, `FASE03_REMEDIATION_DESIGN.md`, `FASE03_REMEDIATION_TEST_PLAN.md`, `FASE03_BLOQUE_B_STAGING_DEPLOYMENT_REPORT.md` y `FASE03_BLOQUE_B_E2E_INTEGRATION_REPORT.md`.
+>   2. Solicitar autorización para commit selectivo de BLOQUE B (`20261215000002_*`, rollback, test y ProjectBrain) y/o iniciar **BLOQUE C** (`ride_timeline_insert_policy` + limpieza `driver_settlement_items`).
 >
 > **HISTORIAL PREVIO (`2026-12-15` — `P0-05` cerrado en `e744ff5` | `ANDROID DRIVER — FASE 02`: Discovery `Core + Onboarding` consolidado):**
 > - **Cierre `P0-05` (`D-059`):** `IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED` (`6ff386c1` / `e744ff5`). Producción intacta.
