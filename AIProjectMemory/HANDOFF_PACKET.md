@@ -1,49 +1,41 @@
 # HANDOFF_PACKET.md — Paquete de Contexto Autocontenido (Sanitizado)
 
 > **Advertencia obligatoria:** Ante cualquier contradicción, prevalecen las decisiones aprobadas de `DECISIONS.md` y la evidencia actual del repositorio. Las propuestas no constituyen decisiones aprobadas.
+> **Protocolo IDP obligatorio:** `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` (consultar `IMPLEMENTATION_INVENTORY.md` + código/DB real) → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`. Reutilizar y extender mecanismos existentes (ej. versionado nativo de `period_closings` vía `REOPENED` + `V2 CLOSED`) antes de proponer estructuras nuevas.
 
-- **Fecha de generación:** 2026-12-14
-- **Rama / Anclaje Git:** `staging` @ `01c060dbd6968916079c7ac1223f5ca828c8e1cf` (`origin/staging` sincronizada en `01c060d`)
-- **Último commit:** `01c060d` (`fix(finance): complete annual closing persistence`)
-- **Estado de ambientes:** **Proyecto Staging** migrado hasta `20261214000003` (`76/76`, reparado como `applied`) y desplegado (`Preview` `Ready` en `01c060d`); **Proyecto Producción** y `apps/jat-demo` **NO TOCADOS / INTACTOS**.
-
----
-
-## 1. Objetivo Alcanzado (`P0-01.1 + P0-04 — Resolución Fiscal Bitemporal y Cierre Global Mensual`)
-
-1. **P0-01.1 (`20261214000001` — `register_company_payment_atomic` + TypeScript):**
-   - Resolución fiscal determinística por carrera (`rides.effective_tax_mode` → `company_tax_mode_history` bitemporal por `valid_from`/`valid_to`/`recorded_at`/`event_sequence`/cutoff → `companies.tax_mode` → `SIN_FACTURA`) y acumuladores FIFO independientes por régimen en orden `created_at ASC, id ASC`.
-   - Alineación en `lib/reports/dashboard-kpis.ts`, `lib/services/company-account.ts` y `lib/services/statement-pdf.ts`.
-2. **P0-04 (`20261214000002` — `_compute_monthly_closing_cut` + `execute_monthly_closing_atomic` + TypeScript):**
-   - Columnas aditivas `period_corporate_tax` y `unreconciled_overpayments` (`DEFAULT 0.00`) en `period_closing_snapshots`.
-   - Impuesto corporativo marginal acumulado por `(company_id, resolved_tax_mode)`, signo `-ABS` para `credit_discount` y `+ABS` para `charge_increase`, inclusión de pagos `confirmed` + `unreconciled_overpayment` usando `applied_amount` para `closing_receivables >= 0`, `amount` para `period_corporate_payments`, y `overpayment_amount` como fuente única no duplicada para `unreconciled_overpayments >= 0`.
-   - Independencia total de `driver_settlements` y `driver_settlement_items` (reparto 80/20 sobre bruto intacto).
+- **Fecha de generación:** 2026-12-15
+- **Rama / Anclaje Git:** `staging` @ `6ff386c1f31d7e7cb7a2493ffa4fcfa77873334a` (`origin/staging` sincronizada en `6ff386c1`)
+- **Último commit integrado:** `6ff386c1` (`feat(finance): implement corporate payment void and closed period rectification (p0-05)`)
+- **Estado de ambientes:** **Proyecto Staging** migrado hasta `20261214000004` (`77/77`) + Vercel Preview (`dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr` `Ready`); **Proyecto Producción** y `apps/jat-demo` **NO TOCADOS / INTACTOS**.
 
 ---
 
-## 2. Evidencias Clasificadas por Tipo (incluye P0-03 Local)
+## 1. Objetivo Alcanzado (`P0-05` Integrado y Validado + Base `P0-01.1 / P0-04 / P0-03` en Staging)
 
-- **P0-03 Integrado y Validado en Staging (`01c060d`, `20261214000003`):**
-  - Respaldo previo verificado (`pg_restore`) antes de migrar; migración aplicada y registrada (`76/76` en `schema_migrations`, `98` políticas RLS intactas).
-  - QA Staging (`BEGIN; ... ROLLBACK;`): `2023` (`has_clamped_receivables=true`), `2024` (`tax=27.94`, `ov=30.00`, `close=114.94`, `has_clamped_receivables=false`), `2025` (`open=114.94`, `ov=45.00`, `close=0.00`, `has_clamped_receivables=false`), inmutabilidad `CLOSED`, rechazo de hash corrupto y `0` residuos tras `ROLLBACK`.
-  - Vercel Preview (`dpl_J3HANsvSWwVEw67mbTwfvF9ukpyF`): `Ready`, tráfico exclusivamente hacia Proyecto Staging (`0` solicitudes a Producción), `0` errores HTTP `500` y `0` errores JS.
-- **Regresiones y estática locales:** `UNIT_EXIT=0`, `P001_EXIT=0`, `P0011_EXIT=0`, `P004_EXIT=0`, `TSC_EXIT=0`, `LINT_EXIT=0` (`0` errores, `5` warnings preexistentes), `BUILD_EXIT=0` (`35/35`), `DIFF_CHECK_EXIT=0`.
-
-- **Base de datos Staging:**
-  - Respaldo completo previo (`pg_restore` verificado) antes de migrar.
-  - Migraciones `20261214000001` y `20261214000002` aplicadas y registradas (`75/75` en `schema_migrations`, sin reejecución de SQL, `98` políticas RLS intactas, `0` snapshots previos alterados).
-  - QA controlado (`BEGIN; ... ROLLBACK;`): `P0-01.1` (multi-régimen FIFO, sobrepago `unreconciled_overpayment`, idempotencia) + `P0-04` (aislamiento `recorded_at <= p_cutoff_recorded_at`, invariancia de corte y `driver_settlements` intacto, `STAGING_QA_EXIT=0`, `0` residuos).
-- **Pruebas locales y estáticas (`6093918`):**
-  - `test_p0_01_1_effective_tax_mode_fifo.mjs` (`P0011_EXIT=0`), `test_p0_04_global_closing_tax_and_overpayments.mjs` (`P004_EXIT=0`), `test_p0_01_company_payment_tax_mode.mjs` (`P001_EXIT=0`), `test_p0_01_dashboard_kpis_fifo.mjs` (`UNIT_EXIT=0`), `tsc --noEmit` (`TSC_EXIT=0`), `eslint` (`LINT_EXIT=0`, `5` warnings preexistentes), `next build` (`BUILD_EXIT=0`, `35/35`), `git diff --check` (`DIFF_CHECK_EXIT=0`), `apps/jat-demo` intacto.
-- **Vercel Preview (`dpl_HkCwx3JSzX96cbF6kogL7uUWkspH`):**
-  - Estado `Ready` en alias Staging, tráfico confirmado exclusivamente hacia Proyecto Staging (`0` solicitudes a Producción), `0` errores HTTP `500` y `0` errores JS.
-- **Auditoría READ ONLY de Producción:**
-  - Bloqueada por ausencia de credenciales locales de Producción y timeout (`544`) en CLI remoto; Producción sin alteraciones.
+1. **P0-05 (`20261214000004` — `IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED`, `D-059`):**
+   - `register_company_payment_atomic` rechaza pagos superiores a la deuda pendiente (sin generar nuevos sobrepagos ni créditos).
+   - `void_company_payment_atomic` ejecuta anulaciones ordinarias fuera de períodos `CLOSED`, preserva `company_payment_allocations` y registra evento `VOIDED` con `effective_at` real; `_compute_monthly_closing_cut` vincula `VOIDED` de mes abierto anulado en mes posterior.
+   - `correct_closed_period_payment_atomic` (`ADMIN`/`SUPERADMIN` vía `RECTIFY_CLOSED_PAYMENT`, manteniendo `REOPEN` exclusivo `SUPERADMIN` y `_reopen_closing_internal` privado) rectifica pagos en períodos `CLOSED` reutilizando versionado nativo (`V1 REOPENED → V2 CLOSED`), bloquea si hay meses posteriores `CLOSED` o cierre anual `CLOSED` (Opción 1A), invalida posteriores `VALIDATED` y serializa DAG incluyendo siempre `V1 + 1 mes` (con cambio de año) en orden cronológico ascendente.
+   - Integración en servicios/UI (`company-account.ts` con `recorded_at`, `liquidation-pdf.ts` con `DOCUMENTO ANULADO`, `send-liquidation-email/route.ts` rechazando `voided`, modales y badge `ANULADO` en administración de cuenta corporativa).
+2. **P0-01.1 + P0-04 + P0-03 (Integrados en Staging hasta `20261214000003`):**
+   - Resolución fiscal bitemporal por carrera y FIFO multi-régimen (`P0-01.1`), corte mensual con impuesto acumulado y separación de sobrepagos (`P0-04`), persistencia fail-closed y cierre anual compatible (`P0-03`), manteniendo intacto el reparto 80/20 de `driver_settlements`.
 
 ---
 
-## 3. Pendientes Explícitos y Próximo Frente
+## 2. Evidencias Clasificadas por Tipo
 
-- **Validación visual pendiente:** La inspección visual de `/reports` y `GlobalClosingPanel` desde una sesión `ADMIN`/`SUPERADMIN` sigue pendiente (Chrome autenticado como solicitante corporativo y Staging BD con `0` carreras `Ticket`, `0` pagos, `0` liquidaciones y `0` cierres).
-- **Próximo frente (orden recomendado):** Implementación de **P0-05** (`void_company_payment_atomic`) → **P0-02** (`create_company_settlement_atomic` + `_compute_monthly_closing_cut`), y **Bloque 2 — API de Autenticación Móvil (`D-055`)**.
-- **Decisiones aplicables:** `D-018`, `D-025`–`D-030`, `D-033`–`D-039`, `D-046`–`D-058`.
+- **P0-05 Integrado en Staging y Validado E2E (`6ff386c1` + `dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr`):**
+  - Staging DB (`77/77`, migración `20261214000004` SHA-256 `139545926473892ECEE37316B665E0DA0A05CA09CD57441977991E582BA13AED`, rollback `03761104AA9559C2A7E78271ABF8BF23ED22BE582AC2FF634C61770B49B99867`) + FASE 6.3 (`PASS`) + Vercel Preview (`48/48` reqs a Staging, `0` a Producción). Commit funcional en `6ff386c1`; commit documental (`AIProjectMemory/`) pendiente.
+  - **Grupo 1 E2E en Vercel Preview (`PASS WITH OBSERVATIONS`):** Flujo completo con empresa sintética aislada (`IVA_13`, `2` tickets), pago, rechazo de sobrepago, anulación ordinaria (`ANULADO` + PDF `DOCUMENTO ANULADO` + rechazo `400` en envío de email) y limpieza verificada en orden inverso (`0` residuales).
+  - **Grupo 2 en PG17 desechable sobre backup de Staging (`FASE_7_6_GROUP2_ALL_PASS`):** Escenarios A–F con triggers append-only activos (`O`), consulta `getPeriodClosingVersionsAndAudit()` (`recorded_at` como `authenticated` `ADMIN`), `V1 REOPENED → V2 CLOSED` con hash de snapshot intacto, invalidación `DRAFT`, RBAC, bloqueos `CLOSED` mensual/anual, concurrencia `10/10` (`deadlocks=0`, `stale_validated=false`) y rollback completo (`ROLLBACK_PASS`).
+  - **Observaciones conservadas:** (1) historial visual validado por contrato SQL/RLS sin interacción visual completa del modal; (2) RBAC de roles inferiores validado en DB pero no en sesiones UI Grupo 1; (3) hardening de `service_role` como observación futura no bloqueante.
+  - Suite local + FASE 7.7: `P005_EXIT=0`, `COMP_EXIT=0` (30/30), `RB_AUDIT_EXIT=0`, `UNIT/P001/P0011/P003/P004=0`, `tsc`/`eslint` (`0` err)/`next build` (`35/35`)/`diff-check` (`0`).
+
+---
+
+## 3. Próximo Objetivo Inmediato: `ANDROID DRIVER`
+
+- **Objetivo:** `ANDROID DRIVER — AUDITORÍA DE DEPENDENCIAS Y PREPARACIÓN DEL PILOTO`
+- **Orden:** (1) Terminar entrega de P0-05; (2) Auditar código Android Driver y Flutter; (3) Auditar backend existente (APIs, RPC, permisos, RLS y transiciones); (4) Definir alcance mínimo del piloto; (5) Implementar backend Android y FCM; (6) Implementar app Flutter; (7) Integrar y probar en dispositivo Android físico; (8) Preparar QA integral de Staging y piloto controlado.
+- **Restricciones:** Mapas, GPS y geolocalización automática quedan fuera de la primera entrega comercial; no abrir nuevos ciclos financieros salvo bloqueantes reales del piloto.
+- **Decisiones aplicables:** `D-018`, `D-025`–`D-030`, `D-033`–`D-039`, `D-046`–`D-059`.

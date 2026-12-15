@@ -1,16 +1,39 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
-- **Última actualización:** `2026-12-14T15:25:00-04:00`
-- **Hash completo de `HEAD`:** `01c060dbd6968916079c7ac1223f5ca828c8e1cf`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `01c060dbd6968916079c7ac1223f5ca828c8e1cf`)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, `76/76` migraciones hasta `20261214000003`, backup previo `staging_pre_p0_03_20261214.dump` verificado) + Vercel Preview (`dpl_J3HANsvSWwVEw67mbTwfvF9ukpyF` `Ready`); **P0-03: INTEGRADO Y VALIDADO EN STAGING**; Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+- **Última actualización:** `2026-12-15T03:36:00-04:00`
+- **Hash completo de `HEAD`:** `6ff386c1f31d7e7cb7a2493ffa4fcfa77873334a`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `6ff386c1f31d7e7cb7a2493ffa4fcfa77873334a`; cambios locales únicamente en `AIProjectMemory/`)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, `77/77` migraciones hasta `20261214000004`) + Vercel Preview (`dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr` `Ready`); Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
 ---
 
 ## 1. Estado Actual Consolidado
 
-> **RESUMEN VIGENTE (`2026-12-14` — P0-03 INTEGRADO Y VALIDADO EN STAGING — `01c060d`):**
+> **Flujo obligatorio de sesión (Implementation Discovery Protocol — IDP):**
+> `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`
+> Consultar siempre [IMPLEMENTATION_INVENTORY.md](IMPLEMENTATION_INVENTORY.md) y verificar código/migraciones reales antes de diseñar o proponer cambios (regla permanente: nunca rediseñar mecanismos ya existentes como el versionado nativo de `period_closings`).
+
+> **RESUMEN VIGENTE (`2026-12-15` — P0-05 FASE 7.7: `IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED` | Próximo objetivo: `ANDROID DRIVER`):**
+> - **Estado de P0-05 (`D-059`):** **`IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED`**.
+> - **Publicación y despliegue Staging (`6ff386c1f31d7e7cb7a2493ffa4fcfa77873334a`):**
+>   - Commit funcional selectivo `6ff386c1` (`8` archivos P0-05, con corrección `period_closing_audit_log.recorded_at`) publicado en `origin/staging` (`0/0` ahead/behind); commit de cierre documental (`AIProjectMemory/`) pendiente de autorización.
+>   - Migración `20261214000004_p0_05_void_and_closed_rectification.sql` (SHA-256 `139545926473892ECEE37316B665E0DA0A05CA09CD57441977991E582BA13AED`) aplicada y reparada exclusivamente en Staging (`77/77`) tras backup `staging_pre_p0_05_20261214.dump` (SHA-256 `AA7FBEF2480CCCC605BD0EAE85D19E859CEE391D1A8270F1FC1E8FA366A9A9C2`); rollback exacto (SHA-256 `03761104AA9559C2A7E78271ABF8BF23ED22BE582AC2FF634C61770B49B99867`) verificado.
+>   - FASE 6.3 Staging DB `PASS` (`77/77`, `SECURITY DEFINER`, `search_path = public, pg_temp`, RLS y triggers intactos). Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+>   - Vercel Preview `dpl_3dtAfx46U8FUy9xZdh9k4nohkkjr` `Ready`, Root Directory `apps/jat-app`, `48/48` solicitudes Supabase hacia Staging (`0` a Producción). Validación local FASE 7.7: `tsc=0`, `eslint=0` errores (`5` warnings preexistentes), `next build=35/35`, `git diff --check=0`.
+> - **QA E2E Grupo 1 (Vercel Preview + Supabase Staging — `PASS WITH OBSERVATIONS`):**
+>   - Probado sobre empresa sintética aislada (`QA_E2E_P005_CORP`, `IVA_13`, `2` carreras Ticket = Bs. `1.130`), registro de pago, rechazo de sobrepago (`> deuda`), anulación ordinaria con badge `ANULADO` + PDF `DOCUMENTO ANULADO`, rechazo `400` en `send-liquidation-email` y limpieza completa verificada en orden inverso (`QA_RESIDUAL=0`).
+> - **QA Grupo 2 (PG17 desechable desde `staging_pre_p0_05_20261214.dump` — `FASE_7_6_GROUP2_ALL_PASS`):**
+>   - Escenarios **A–F** aprobados con triggers append-only activos (`O`) y grants `authenticated` restaurados: cierre V1 (`CM-2026-10-V1`), RBAC (`void` rechazado en `CLOSED`, `4/4` roles no-admin rechazados en rectificación, `ADMIN` rechazado en `REOPEN` general), rectificación por `ADMIN` (`V1 REOPENED` con hash intacto → `V2 CLOSED`, invalidación `2026-11` a `DRAFT`, idempotencia), historial `getPeriodClosingVersionsAndAudit()` (`recorded_at` como `authenticated` `ADMIN`, `append-only` verificado), bloqueos por mes posterior `CLOSED` y año `2025` `CLOSED`, concurrencia `10/10` (`deadlocks=0`, `stale_validated=false`) y rollback completo (`ROLLBACK_PASS|rb_check=0|0|3`).
+> - **Observaciones reales conservadas (no bloqueantes):**
+>   1. Validación del historial visual mediante contrato SQL/RLS, sin interacción visual completa del modal.
+>   2. RBAC de roles inferiores validado a nivel DB, pero no mediante sesiones UI en Grupo 1.
+>   3. Hardening de `service_role` registrado como observación futura no bloqueante.
+> - **PRÓXIMO OBJETIVO INMEDIATO: `ANDROID DRIVER — AUDITORÍA DE DEPENDENCIAS Y PREPARACIÓN DEL PILOTO`**
+>   - Orden de ejecución: (1) Terminar la entrega de P0-05; (2) Auditar el estado actual del código Android Driver y Flutter; (3) Auditar backend existente (APIs, RPC, permisos, RLS y transiciones); (4) Definir el alcance mínimo del piloto; (5) Implementar backend Android y FCM; (6) Implementar aplicación Flutter; (7) Integrar y probar en dispositivo Android físico; (8) Preparar QA integral de Staging y piloto controlado.
+>   - **Regla de alcance:** Mapas, GPS y geolocalización automática quedan fuera de la primera entrega comercial; no abrir nuevos ciclos de perfeccionamiento financiero salvo defectos que bloqueen realmente el piloto.
+>
+> **HISTORIAL PREVIO (`2026-12-14` — P0-03 INTEGRADO Y VALIDADO EN STAGING — `01c060d` / IDP incorporado):**
 > - **HECHOS CONFIRMADOS (P0-03 EN STAGING — `01c060d`):**
 >   - **Commit y publicación:** `01c060dbd6968916079c7ac1223f5ca828c8e1cf` (`fix(finance): complete annual closing persistence`, 6 archivos) publicado en `origin/staging`.
 >   - **Backup y migración en Staging (`sfasatzcowqwrtgsbagh`):**
