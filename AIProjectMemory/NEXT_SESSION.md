@@ -1,8 +1,8 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
 - **Última actualización:** `2026-12-15T18:27:00Z`
-- **Hash completo de `HEAD`:** `9014736ad19c20a614cf8305be51818c6870b1ee`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `9014736ad19c20a614cf8305be51818c6870b1ee`; archivos locales de `BLOQUE E` y untracked preservados fuera del commit)
+- **Hash completo de `HEAD`:** `6656947be6b6dbb87e0b891f877006b2c6c46610`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `6656947be6b6dbb87e0b891f877006b2c6c46610`; archivos locales de `BLOQUE E` y untracked preservados fuera del commit)
 - **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`82/82`** migraciones hasta **`20261215000005_f03_d_realtime_rides_publication.sql`**) + Vercel Preview (`dpl_2Y2qrnKCVTeGBUt9sWNKkcZfz8VB` `Ready` sobre `51c99b1`); Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
 
@@ -14,8 +14,14 @@
 > `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`
 > Consultar siempre [IMPLEMENTATION_INVENTORY.md](IMPLEMENTATION_INVENTORY.md) y verificar código/migraciones reales antes de diseñar o proponer cambios (regla permanente: nunca rediseñar mecanismos ya existentes como el versionado nativo de `period_closings`).
 
-> **RESUMEN VIGENTE (`2026-12-15` — `FASE 03 BLOQUE 1 Auth Móvil`: `PARTIAL` (Local `PASS`, E2E Preview pendiente) | `BLOQUE E`: `FASE03_BLOQUE_E_LOCAL_PASS` | `Bloques 2–5`: `PLANIFICADOS`):**
-> - **FASE 03 / BLOQUE 1 — Autenticación Móvil + Web `HttpOnly` (`PASS` E2E Staging — pendiente commit/push de `HttpOnly` + Opción B):**
+> **RESUMEN VIGENTE (`2026-12-15` — `FASE 03 BLOQUE 1 Auth Móvil + Web HttpOnly`: `CLOSED — PASS` (`6656947`) | `FASE 03 BLOQUE 2 Backend FCM`: `IMPLEMENTADO LOCAL + STAGING 83/83` (pendiente credenciales Firebase/`CRON_SECRET` en Vercel Preview y QA HTTP) | `Bloques 3–5`: `PLANIFICADOS`):**
+> - **FASE 03 / BLOQUE 2 — Backend FCM (`D-062` — Local + Staging `83/83` `PASS`, ver [FASE03_BLOQUE2_FCM_DISCOVERY_REPORT.md](FASE03_BLOQUE2_FCM_DISCOVERY_REPORT.md)):**
+>   - Correcciones de seguridad implementadas: `/api/mobile/device-tokens` (`POST`/`DELETE`) + `register_device_token_atomic` / `deactivate_device_token_atomic` restringidos a `DRIVER` activo con bloqueo de secuestro de tokens activos; `POST /api/notifications/flush` con `isSameOriginRequest(req)`; `/api/cron/notifications-dispatch` con `isValidCronSecret` (`crypto.timingSafeEqual`); `fcm-dispatcher.ts` con validación de credenciales Firebase sin exponer tokens/secretos; `apps/jat-app/vercel.json` (`*/5 * * * *`).
+>   - **Validaciones `PASS`:** `test_f03_e_api_and_dispatcher_unit.mjs`, `test_f03_bloque1_httponly_web.mjs`, `test_f03_e_fcm_transactional_outbox.mjs` (`F03_BLOQUE_E_PG17_ALL_PASS`), `tsc` (`0`), `eslint` (`0` err), `next build` (`39/39`).
+>   - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** Backup `staging_pre_f03_bloque2_fcm_outbox.sql` (`1,290,102` bytes) + migración `20261215000006_f03_e_fcm_transactional_outbox.sql` aplicada y verificada (`83/83`, RLS activo, trigger y ACL conformes).
+>   - **Pendiente externo:** Provisión/configuración de `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` (o `FIREBASE_SERVICE_ACCOUNT_JSON`) y `CRON_SECRET` en Vercel Preview (`dpl_*`) y QA HTTP real en Preview. **Sin avanzar a BLOQUE 3 hasta cerrar BLOQUE 2.**
+> - **FASE 03 / BLOQUE 1 — Autenticación Móvil + Web `HttpOnly` (`CLOSED — PASS` en `6656947` + Preview `dpl_7PiD1B7UUj4Js1yA88RQBpeVkGLg`):**
+>   - Commit selectivo `6656947be6b6dbb87e0b891f877006b2c6c46610` publicado en `origin/staging` (`19` archivos; **BLOQUE E** excluido). Vercel Preview `dpl_7PiD1B7UUj4Js1yA88RQBpeVkGLg` (`Ready`, `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`) conectado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co` (`0` reqs Producción, `/operations` `307`→`/login` `200`, `0` errores consola/500).
 >   - **Corrección `HttpOnly` Web (`D-055`):** Cookies `sb-*` ahora se emiten con `HttpOnly; SameSite=lax` (`Secure` en HTTPS) vía `lib/supabase/cookie-options.ts` en `server.ts`, `middleware.ts` y `login/route.ts`. Cliente browser (`lib/supabase/client.ts` con `persistSession: false`) opera exclusivamente vía proxy same-origin `/api/supabase/[...path]` (CSRF `isSameOriginRequest`, bloquea `/auth/v1/token` y `/logout`), `POST /api/auth/logout` y puente SSE `GET /api/realtime/rides` en `operations/page.tsx`.
 >   - **Validaciones `PASS`:** `test_f03_bloque1_httponly_web.mjs`, `test_f03_bloque1_force_password_change.mjs` (`7/7`), `test_block1_identity_hardening_api.mjs`, `tsc` (`0`), `eslint` (`0` err), `next build` (`39/39`), `flutter analyze` (`0`), `flutter test` (`20/20`).
 >   - **E2E Web en `localhost:3100` → Staging (`sfasatzcowqwrtgsbagh`):** `Set-Cookie` con `HttpOnly` confirmado; `document.cookie` sin `sb-*`; `localStorage` `["dl_option"]`; `sessionStorage` `[]`; `/admin`, `/operations` (SSE `200`), `/drivers`, `/clients`, `/admin/users` `200` (`0` errores consola, `0` reqs Producción); recarga y `POST /api/auth/logout` (`200`) `PASS`.

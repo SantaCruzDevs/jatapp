@@ -248,6 +248,17 @@ export async function createRide(params: {
   return { ride: newRide as Ride, error: null };
 }
 
+function triggerNotificationFlushBestEffort(): void {
+  if (typeof window === 'undefined') return;
+  fetch('/api/notifications/flush', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ batch_size: 25 }),
+  }).catch(() => {
+    // Best-effort flush; el cron /api/cron/notifications-dispatch cubre cualquier reintento.
+  });
+}
+
 /**
  * Assigns a driver to a pending ride, updates ride status to 'assigned', and logs timeline audit atomically.
  */
@@ -273,6 +284,7 @@ export async function assignDriverToRide(
     return { error: new Error(result?.error || 'No se pudo asignar la carrera.') };
   }
 
+  triggerNotificationFlushBestEffort();
   return { error: null };
 }
 
@@ -304,6 +316,10 @@ export async function updateRideStatus(
 
   if (result && result.success === false) {
     return { error: new Error(result.error || 'No se pudo actualizar la carrera.') };
+  }
+
+  if (newStatus === 'cancelled') {
+    triggerNotificationFlushBestEffort();
   }
 
   return { error: null };
@@ -397,6 +413,7 @@ export async function approveSurcharge(rideId: string): Promise<{ error: Error |
     actor_id: userId,
   });
 
+  triggerNotificationFlushBestEffort();
   return { error: null };
 }
 
@@ -456,6 +473,7 @@ export async function rejectSurcharge(
     actor_id: userId,
   });
 
+  triggerNotificationFlushBestEffort();
   return { error: null };
 }
 
@@ -492,6 +510,7 @@ export async function reassignRideDriver(
       return { success: false, error: new Error(res.error || 'Error al reasignar carrera.') };
     }
 
+    triggerNotificationFlushBestEffort();
     return { success: true, message: res.message };
   } catch (err: unknown) {
     const error = err as Error;
