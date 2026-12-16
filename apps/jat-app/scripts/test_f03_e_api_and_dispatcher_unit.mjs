@@ -30,7 +30,7 @@ assert.match(cronSrc, /isValidCronSecret\(authHeader, cronSecret\)/);
 assert.match(cronSrc, /createValidatedAdminClient/);
 
 const vercelJson = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'vercel.json'), 'utf8'));
-assert.ok(Array.isArray(vercelJson.crons) && vercelJson.crons.some((c) => c.path === '/api/cron/notifications-dispatch' && c.schedule === '*/5 * * * *'));
+assert.ok(Array.isArray(vercelJson.crons) && vercelJson.crons.some((c) => c.path === '/api/cron/notifications-dispatch' && c.schedule === '0 4 * * *'));
 
 const authSrc = fs.readFileSync(path.join(APP_DIR, 'lib/auth/require-active-user.ts'), 'utf8');
 assert.match(authSrc, /hasBearer = \/\^Bearer\\s\+\/i\.test\(authHeader\)/);

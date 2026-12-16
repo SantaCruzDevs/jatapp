@@ -92,7 +92,7 @@ El trabajo previo de `BLOQUE E` fue preservado intacto fuera del commit `6656947
   2. `POST /api/notifications/flush` protegido con `isSameOriginRequest(req)` (CSRF `403`).
   3. `/api/cron/notifications-dispatch` validado con `isValidCronSecret` (`crypto.timingSafeEqual` + verificación de longitud).
   4. `fcm-dispatcher.ts` con validación estructural de credenciales Firebase (`@` y `BEGIN/END PRIVATE KEY`), sin exposición de tokens/secretos en logs.
-  5. `apps/jat-app/vercel.json` creado con cron `*/5 * * * *` sobre `/api/cron/notifications-dispatch`.
+  5. `apps/jat-app/vercel.json` creado con cron `0 4 * * *` (compatible con Vercel Hobby; el envío primario es inmediato vía `/api/notifications/flush`) sobre `/api/cron/notifications-dispatch`.
 - **Validaciones Locales (`PASS`):** `test_f03_e_api_and_dispatcher_unit.mjs`, `test_f03_bloque1_httponly_web.mjs`, `test_f03_e_fcm_transactional_outbox.mjs` (`F03_BLOQUE_E_PG17_ALL_PASS`), `tsc --noEmit` (`0`), `npm run lint` (`0` errores), `npm run build` (`39/39`).
 - **Migración Staging (`sfasatzcowqwrtgsbagh`):** Respaldo `apps/jat-app/scratch/backups/staging_pre_f03_bloque2_fcm_outbox.sql` (`1,290,102` bytes) → `20261215000006` aplicada y verificada (`83/83`, RLS activo, trigger y ACL conformes).
 - **Pendiente de cierre externo:** Credenciales `FIREBASE_*` y `CRON_SECRET` no disponibles en `.env.local`/`.env.staging` ni autenticadas en CLI; pendiente publicación en `origin/staging` / Vercel Preview y configuración de secretos Preview.
