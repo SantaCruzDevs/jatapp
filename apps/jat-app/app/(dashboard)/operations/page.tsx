@@ -511,97 +511,95 @@ export default function OperationsPage() {
   }, [loadData, isRealtimeSubscribed]);
 
   useEffect(() => {
-    const supabase = createClient();
-    let channel: ReturnType<typeof supabase.channel> | null = null;
+    const eventSource = new EventSource('/api/realtime/rides');
 
-    // 1. Initial auth token set
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
-      }
-    });
+    eventSource.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          type?: string;
+          status?: string;
+          eventType?: string;
+          new?: Partial<RideWithDetails> | null;
+          old?: Partial<RideWithDetails> | null;
+        };
 
-    // 2. Instantiate channel and attach event listeners ONCE before subscribe()
-    channel = supabase
-      .channel('realtime-rides-kanban')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'rides' },
-        (payload) => {
-          const newRide = payload.new as Partial<RideWithDetails> | null;
-          const oldRide = payload.old as Partial<RideWithDetails> | null;
-
-          setRides((prevRides) => {
-            let updated = [...prevRides];
-
-            if (payload.eventType === 'INSERT' && newRide) {
-              if (!updated.some((r) => r.id === newRide.id)) {
-                const drv = newRide.driver_id
-                  ? driversRef.current.find((d) => d.id === newRide.driver_id)
-                  : null;
-                updated.unshift({
-                  ...newRide,
-                  driver: drv || null,
-                  customer: null,
-                  company: null,
-                  _local_updated_at: Date.now(),
-                } as RideWithDetails);
-              }
-            } else if (payload.eventType === 'UPDATE' && newRide) {
-              const index = updated.findIndex((r) => r.id === newRide.id);
-              if (index !== -1) {
-                const existing = updated[index];
-                const updatedDriver = newRide.driver_id
-                  ? driversRef.current.find((d) => d.id === newRide.driver_id) || existing.driver
-                  : newRide.driver_id === null
-                  ? null
-                  : existing.driver;
-
-                updated[index] = {
-                  ...existing,
-                  ...newRide,
-                  // Preserve existing join objects (customer, company, driver)
-                  driver: updatedDriver,
-                  customer: existing.customer,
-                  company: existing.company,
-                  _local_updated_at: Date.now(),
-                } as RideWithDetails;
-              } else {
-                const drv = newRide.driver_id
-                  ? driversRef.current.find((d) => d.id === newRide.driver_id)
-                  : null;
-                updated.unshift({
-                  ...newRide,
-                  driver: drv || null,
-                  _local_updated_at: Date.now(),
-                } as RideWithDetails);
-              }
-            } else if (payload.eventType === 'DELETE' && oldRide?.id) {
-              updated = updated.filter((r) => r.id !== oldRide.id);
-            }
-
-            return updated;
-          });
+        if (payload.type === 'status') {
+          if (payload.status === 'SUBSCRIBED') {
+            setIsRealtimeSubscribed(true);
+            loadSettings();
+            loadData(true);
+          } else if (
+            payload.status === 'CLOSED' ||
+            payload.status === 'CHANNEL_ERROR' ||
+            payload.status === 'TIMED_OUT'
+          ) {
+            setIsRealtimeSubscribed(false);
+          }
+          return;
         }
-      );
 
-    channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        setIsRealtimeSubscribed(true);
-        loadSettings();
-        loadData(true);
-      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        setIsRealtimeSubscribed(false);
-        console.warn('[Realtime Operations] Channel subscription issue:', status);
-      }
-    });
+        if (payload.type !== 'postgres_changes') return;
+        const newRide = payload.new ?? null;
+        const oldRide = payload.old ?? null;
 
-    // 3. Dynamic token updates on auth state changes without recreating channel callbacks
-    const { data: { subscription: authSubscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
+        setRides((prevRides) => {
+          let updated = [...prevRides];
+
+          if (payload.eventType === 'INSERT' && newRide) {
+            if (!updated.some((r) => r.id === newRide.id)) {
+              const drv = newRide.driver_id
+                ? driversRef.current.find((d) => d.id === newRide.driver_id)
+                : null;
+              updated.unshift({
+                ...newRide,
+                driver: drv || null,
+                customer: null,
+                company: null,
+                _local_updated_at: Date.now(),
+              } as RideWithDetails);
+            }
+          } else if (payload.eventType === 'UPDATE' && newRide) {
+            const index = updated.findIndex((r) => r.id === newRide.id);
+            if (index !== -1) {
+              const existing = updated[index];
+              const updatedDriver = newRide.driver_id
+                ? driversRef.current.find((d) => d.id === newRide.driver_id) || existing.driver
+                : newRide.driver_id === null
+                ? null
+                : existing.driver;
+
+              updated[index] = {
+                ...existing,
+                ...newRide,
+                driver: updatedDriver,
+                customer: existing.customer,
+                company: existing.company,
+                _local_updated_at: Date.now(),
+              } as RideWithDetails;
+            } else {
+              const drv = newRide.driver_id
+                ? driversRef.current.find((d) => d.id === newRide.driver_id)
+                : null;
+              updated.unshift({
+                ...newRide,
+                driver: drv || null,
+                _local_updated_at: Date.now(),
+              } as RideWithDetails);
+            }
+          } else if (payload.eventType === 'DELETE' && oldRide?.id) {
+            updated = updated.filter((r) => r.id !== oldRide.id);
+          }
+
+          return updated;
+        });
+      } catch {
+        // Ignore malformed SSE frames
       }
-    });
+    };
+
+    eventSource.onerror = () => {
+      setIsRealtimeSubscribed(false);
+    };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -613,8 +611,7 @@ export default function OperationsPage() {
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      authSubscription.unsubscribe();
-      if (channel) supabase.removeChannel(channel);
+      eventSource.close();
     };
   }, [loadData, loadSettings]);
 

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { isHttpsEnvironment, withHttpOnlyCookieOptions } from '@/lib/supabase/cookie-options';
 import { decodeJwtIatSeconds, isTokenIssuedBeforeCutoff } from '@/lib/auth/require-active-user';
 
 const VALID_ROLES = [
@@ -84,6 +85,7 @@ if (!rawUrl || !supabaseAnonKey) {
 
 const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
 
+  const isHttps = isHttpsEnvironment(request.url);
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
       getAll() {
@@ -97,7 +99,7 @@ const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'middleware');
           request,
         });
         cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(name, value, options);
+          response.cookies.set(name, value, withHttpOnlyCookieOptions(options, isHttps));
         });
       },
     },

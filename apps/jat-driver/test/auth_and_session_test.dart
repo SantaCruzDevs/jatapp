@@ -301,6 +301,44 @@ void main() {
           AuthStatus.authenticated);
     });
 
+    test('completeForcedPasswordChange keeps session on infrastructure error',
+        () async {
+      gateway.nextSignInResult = _sampleSession(mustChangePassword: true);
+      final controller = container.read(authControllerProvider.notifier);
+      await controller.signIn(email: 'drv@motojat.bo', password: 'temp');
+
+      bffAuth.nextError = const NetworkOrServerException(
+          'Error de infraestructura BFF (401): Protected by Vercel Authentication');
+      final err = await controller.completeForcedPasswordChange(
+        currentPassword: 'temp',
+        newPassword: 'NewStrong!Password99',
+      );
+
+      expect(err, contains('Vercel Authentication'));
+      expect(container.read(authControllerProvider).status,
+          AuthStatus.mustChangePassword);
+      expect(await storage.loadTokens(), isNotNull);
+    });
+
+    test('completeForcedPasswordChange signs out on real SessionRevoked',
+        () async {
+      gateway.nextSignInResult = _sampleSession(mustChangePassword: true);
+      final controller = container.read(authControllerProvider.notifier);
+      await controller.signIn(email: 'drv@motojat.bo', password: 'temp');
+
+      bffAuth.nextError = const SessionRevokedException(
+          'Sesión invalidada por cambio de credenciales o estado.');
+      final err = await controller.completeForcedPasswordChange(
+        currentPassword: 'temp',
+        newPassword: 'NewStrong!Password99',
+      );
+
+      expect(err, contains('Sesión invalidada'));
+      expect(container.read(authControllerProvider).status,
+          AuthStatus.unauthenticated);
+      expect(await storage.loadTokens(), isNull);
+    });
+
     test('tokenRefreshed updates tokens and revokes on inactive/revoked user',
         () async {
       gateway.nextSignInResult = _sampleSession();
@@ -390,6 +428,42 @@ void main() {
           newPassword: '123',
         ),
         throwsA(isA<NetworkOrServerException>()),
+      );
+    });
+
+    test('maps Vercel Authentication 401 to NetworkOrServerException (not SessionRevoked)',
+        () async {
+      final mockClient = MockClient((req) async {
+        return http.Response(
+          '{"message":"Protected by Vercel Authentication"}',
+          401,
+          headers: {'server': 'Vercel', 'content-type': 'application/json'},
+        );
+      });
+
+      final service = HttpBffAuthService(
+        env: const EnvConfig(
+          environment: AppEnvironment.staging,
+          supabaseUrl: 'https://sfasatzcowqwrtgsbagh.supabase.co',
+          supabaseAnonKey: 'anon-key',
+          bffBaseUrl: 'https://staging.example.com',
+        ),
+        httpClient: mockClient,
+      );
+
+      await expectLater(
+        () => service.changeForcedPassword(
+          accessToken: 'tok-abc',
+          currentPassword: 'ok',
+          newPassword: 'NewStrong!Password99',
+        ),
+        throwsA(
+          isA<NetworkOrServerException>().having(
+            (e) => e.message,
+            'message',
+            contains('Protected by Vercel Authentication'),
+          ),
+        ),
       );
     });
   });

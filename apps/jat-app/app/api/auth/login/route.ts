@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient as createSsrClient, type CookieOptions } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
+import { isHttpsEnvironment, withHttpOnlyCookieOptions } from '@/lib/supabase/cookie-options';
 import {
   createIdentityAdminClient,
   normalizeLoginIdentifier,
@@ -172,8 +173,9 @@ export async function POST(request: NextRequest) {
       },
     });
 
+    const isHttps = isHttpsEnvironment(request.url);
     for (const { name, value, options } of pendingCookies) {
-      jsonResponse.cookies.set(name, value, options);
+      jsonResponse.cookies.set(name, value, withHttpOnlyCookieOptions(options, isHttps));
     }
 
     return jsonResponse;

@@ -11,7 +11,19 @@ export function createClient() {
     );
   }
 
-  const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'browser-client');
+  // Validates target environment (blocks accidental Production URL in Staging/Local)
+  assertSafeSupabaseUrl(rawUrl, 'browser-client');
 
-  return createBrowserClient(supabaseUrl, supabaseAnonKey);
+  const proxyUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/supabase`
+      : 'http://127.0.0.1/api/supabase';
+
+  return createBrowserClient(proxyUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 }

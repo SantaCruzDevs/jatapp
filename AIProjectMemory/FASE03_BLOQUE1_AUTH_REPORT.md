@@ -3,13 +3,21 @@
 
 - **Fecha:** `2026-12-15`
 - **Plan de referencia:** `AIProjectMemory/FASE03_IMPLEMENTATION_PLAN.md` (BLOQUE 1)
-- **Estado de BLOQUE 1:** **`PARTIAL`** *(Implementación local + pruebas unitarias, estáticas y build `PASS`; pendiente validación E2E en Vercel Preview + Android Emulator contra Staging)*
+- **Estado de BLOQUE 1:** **`PASS (LOCAL + E2E STAGING VERIFIED; PENDIENTE COMMIT/PUSH DE CORRECCIÓN HTTPONLY + OPCIÓN B)`** *(Validación unitaria, build, E2E móvil `emulator-5554` y E2E Web `HttpOnly` en `PASS`)*
 
 ---
 
-## 1. Alcance Implementado y Decisión `H-A01`
+## 1. Alcance Implementado, Corrección `HttpOnly` y Decisión `H-A01`
 
-- **Backend (`apps/jat-app/app/api/auth/force-password-change/route.ts`):**
+- **Causa raíz de cookies sin `HttpOnly` (`E2E-07`):** `@supabase/ssr` emitía `sb-sfasatzcowqwrtgsbagh-auth-token` sin `HttpOnly` porque `createBrowserClient()` leía `document.cookie` para llamadas directas a Supabase y `supabase.realtime.setAuth(session.access_token)` en `operations/page.tsx`.
+- **Arquitectura corregida (`HttpOnly` + BFF Proxy + SSE, sin JWT propios):**
+  - [cookie-options.ts](file:///D:/Antigravity%20Projects/workspace/JATapp/apps/jat-app/lib/supabase/cookie-options.ts): helper `withHttpOnlyCookieOptions` (`httpOnly: true`, `sameSite: 'lax'`, `secure` en HTTPS) + `isSameOriginRequest` (protección CSRF en mutaciones).
+  - Aplicado en `lib/supabase/server.ts`, `middleware.ts` y `app/api/auth/login/route.ts`.
+  - [route.ts](file:///D:/Antigravity%20Projects/workspace/JATapp/apps/jat-app/app/api/auth/logout/route.ts) (`POST /api/auth/logout`): cierra sesión server-side y expira cookies `sb-*` con `HttpOnly` y `Max-Age=0`.
+  - [route.ts](file:///D:/Antigravity%20Projects/workspace/JATapp/apps/jat-app/app/api/supabase/[...path]/route.ts) (`/api/supabase/[...path]`): proxy BFF same-origin que lee la sesión `HttpOnly` en servidor, adjunta `Authorization: Bearer` hacia Supabase Staging, bloquea `/auth/v1/token`, `/auth/v1/logout`, `/auth/v1/admin` y aplica `isSameOriginRequest`.
+  - [route.ts](file:///D:/Antigravity%20Projects/workspace/JATapp/apps/jat-app/app/api/realtime/rides/route.ts) (`GET /api/realtime/rides`): puente SSE server-side para `public.rides`, reemplazando `supabase.realtime.setAuth()` en `app/(dashboard)/operations/page.tsx`.
+  - `lib/supabase/client.ts` (`persistSession: false`, URL `/api/supabase`) y `lib/services/auth.ts` (eliminados `auth.getSession()` y `auth.signOut()` del navegador).
+- **Backend Móvil (`apps/jat-app/app/api/auth/force-password-change/route.ts`):**
   - Adaptado `POST /api/auth/force-password-change` para pasar `request` a `requireActiveApiUser('api/auth/force-password-change', request)`, soportando `Authorization: Bearer <access_token>` (móvil `D-055`) y preservando cookies `HttpOnly` (Web).
   - Eliminada la dependencia cookie-only (`createServerClient().auth.getUser()`).
   - Datos complementarios del usuario (`email`, `user_metadata.nit`) obtenidos de forma segura vía `supabaseAdmin.auth.admin.getUserById(userId)`.
@@ -37,12 +45,16 @@
 
 ---
 
-## 3. Pruebas Pendientes de Validación E2E (Por Restricción de Despliegue)
+## 3. Pruebas E2E Ejecutadas y Pendientes (`emulator-5554` + Staging + BFF Local `3100`)
 
-Por encontrarse prohibido en esta autorización el commit/push, el despliegue en Vercel Preview y cualquier cambio en Staging:
-1. **E2E Preview + Android Emulator (Staging):** Flujo real de `MustChangePasswordScreen` contra `POST /api/auth/force-password-change` desplegado en Vercel Preview (`BFF_BASE_URL`).
-2. **E2E Runtime Android (Staging):** Expiración/renovación real de `access_token` y expulsión en vivo tras desactivación administrativa (`is_active = false` + `token_valid_after`).
-3. **E2E Web Preview:** Smoke test de login Web y cambio obligatorio de contraseña con cookies `HttpOnly` en Vercel Preview.
+| Prueba | Resultado | Evidencia |
+| :--- | :---: | :--- |
+| **`E2E-02`** | **PASS** | Cambio obligatorio de contraseña ejecutado en `emulator-5554` (`qa_driver_b1@motojat.test`, `password_changed_at = 2026-12-16T00:39:27Z`, `must_change_password = false`). |
+| **`E2E-04`** | **PASS** | Cierre de sesión, limpieza de credenciales (`SecureSessionStorage`) y ausencia de restauración posterior. |
+| **`E2E-05`** | **PASS** | Con `LAST_SIGN_IN = 2026-12-16T00:41:59Z` (`access_token` expirado tras 3600s), al relanzar y reiniciar en frío (`am force-stop` + `am start`) a las `22:17–22:18` (`02:17–02:18Z`), `jat-driver` renovó la sesión vía `refresh_token` contra Staging (`sfasatzcowqwrtgsbagh`), validó `profiles`/`drivers` y restauró `/home` (`#21 QA Driver B1`, `DRIVER`, `available`, `STAGING`) sin errores ni logout inesperado en `logcat`. |
+| **`E2E-06`** | **PASS** | Desactivación controlada de `qa_driver_b1@motojat.test` (`is_active = false`, `token_valid_after = 2026-12-16T02:25:20.041Z`, `ban_duration = 876000h`). Primer reinicio en `emulator-5554` expulsó de `/home` a `/login` con `"No se encontró un perfil válido para esta cuenta."`; segundo reinicio mostró `/login` limpio confirmando limpieza de `SecureSessionStorage`. Cuenta restaurada (`is_active = true`, `must_change_password = false`, `role = DRIVER`, `drivers.status = available`, `banned_until = null`, `movil_number = 21`). |
+| **`E2E-07` (`HttpOnly` Fix)** | **PASS** | En `http://localhost:3100` (Staging `sfasatzcowqwrtgsbagh`): `/operations` sin sesión → `/login`; login inválido → `401`; login válido `POST /api/auth/login` → `200` con `Set-Cookie: sb-sfasatzcowqwrtgsbagh-auth-token=...; Path=/; ...; Secure; HttpOnly; SameSite=lax`. `document.cookie` sin `sb-*`, `localStorage` `["dl_option"]`, `sessionStorage` `[]`. Regresión `/admin`, `/operations` (proxy `/api/supabase/rest/v1/*` `200` + SSE `/api/realtime/rides` `200` `text/event-stream`), `/drivers`, `/clients`, `/admin/users` todos `200` con `0` errores consola y `0` reqs a Producción. |
+| **`E2E-08` (`HttpOnly` Fix)** | **PASS** | Recarga de `/operations` mantiene sesión (`200`); `Cerrar Sesión` → `POST /api/auth/logout` (`200`), `document.cookie` `""`, `localStorage` `["dl_option"]`, `sessionStorage` `[]`, y navegar a `/operations` redirige a `/login` sin restaurar sesión. |
 
 ---
 

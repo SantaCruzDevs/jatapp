@@ -40,20 +40,8 @@ export async function loginWithCredentials(
   identifier: string,
   pass: string
 ): Promise<LoginResult> {
-  // 1. Limpieza preventiva de sesión local previa si existiera,
-  // garantizando que no queden residuos de tokens de otra cuenta.
-  try {
-    const supabase = createBrowserClient();
-    const { data: prevSessionData } = await supabase.auth.getSession();
-    if (prevSessionData?.session) {
-      await supabase.auth.signOut({ scope: 'local' });
-    }
-  } catch {
-    // Limpieza preventiva no bloqueante
-  }
-
-  // 2. Autenticación 100% server-side (`D-034`):
-  // El navegador nunca normaliza NIT a correos sintéticos ni recibe emails internos.
+  // Autenticación 100% server-side (`D-034`, `D-055` HttpOnly):
+  // El navegador nunca lee/almacena tokens ni normaliza NIT a correos sintéticos.
   try {
     const res = await fetch('/api/auth/login', {
       method: 'POST',
@@ -109,8 +97,7 @@ export async function getCurrentUserProfileClient(): Promise<Profile | null> {
 }
 
 export async function logoutUser() {
-  const supabase = createBrowserClient();
-  await supabase.auth.signOut();
+  await fetch('/api/auth/logout', { method: 'POST' });
 }
 
 /**

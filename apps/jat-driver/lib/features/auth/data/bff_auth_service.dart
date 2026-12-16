@@ -35,47 +35,87 @@ class HttpBffAuthService implements BffAuthService {
     }
 
     final uri = Uri.parse('${env.bffBaseUrl}/api/auth/force-password-change');
-    final res = await _http.post(
-      uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $accessToken',
-      },
-      body: jsonEncode({
-        'currentPassword': currentPassword,
-        'newPassword': newPassword,
-      }),
-    );
+    final res = await _http
+        .post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $accessToken',
+          },
+          body: jsonEncode({
+            'currentPassword': currentPassword,
+            'newPassword': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return;
     }
 
-    String serverError = 'No se pudo actualizar la contraseña.';
+    String? bffError;
+    String? gatewayMessage;
     List<String> details = const [];
     try {
-      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-      if (decoded['error'] is String && (decoded['error'] as String).isNotEmpty) {
-        serverError = decoded['error'] as String;
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        if (decoded['error'] is String &&
+            (decoded['error'] as String).trim().isNotEmpty) {
+          bffError = (decoded['error'] as String).trim();
+        }
+        if (decoded['message'] is String &&
+            (decoded['message'] as String).trim().isNotEmpty) {
+          gatewayMessage = (decoded['message'] as String).trim();
+        }
+        if (decoded['details'] is List) {
+          details = (decoded['details'] as List).whereType<String>().toList();
+        }
       }
-      if (decoded['details'] is List) {
-        details = (decoded['details'] as List).whereType<String>().toList();
-      }
-    } catch (_) {}
+    } catch (_) {
+      // Respuesta no JSON (ej. HTML de proxy/gateway o error de infraestructura)
+    }
 
+    final isVercelProtection = (gatewayMessage ?? '')
+            .toLowerCase()
+            .contains('vercel authentication') ||
+        (res.headers['server']?.toLowerCase() == 'vercel' && bffError == null);
+
+    if (isVercelProtection) {
+      throw NetworkOrServerException(
+        'Error de infraestructura BFF (${res.statusCode}): '
+        '${gatewayMessage ?? 'Protegido por Vercel Authentication.'}',
+      );
+    }
+
+    // Si es 401/403 sin campo `error` del BFF, tratar como error de infraestructura
+    // para no cerrar sesión falsamente ante fallos de proxy/red.
     if (res.statusCode == 401) {
-      if (serverError.toLowerCase().contains('contraseña actual')) {
-        throw AuthCredentialsException(serverError);
+      if (bffError == null) {
+        throw NetworkOrServerException(
+          gatewayMessage ??
+              'Error de infraestructura al contactar el servidor (HTTP 401).',
+        );
       }
-      throw SessionRevokedException(serverError);
+      if (bffError.toLowerCase().contains('contraseña actual')) {
+        throw AuthCredentialsException(bffError);
+      }
+      throw SessionRevokedException(bffError);
     }
 
     if (res.statusCode == 403) {
-      throw AccountInactiveException(serverError);
+      if (bffError == null) {
+        throw NetworkOrServerException(
+          gatewayMessage ??
+              'Acceso bloqueado por infraestructura (HTTP 403).',
+        );
+      }
+      throw AccountInactiveException(bffError);
     }
 
+    final baseMsg =
+        bffError ?? gatewayMessage ?? 'No se pudo actualizar la contraseña.';
     final fullMessage =
-        details.isNotEmpty ? '$serverError\n• ${details.join('\n• ')}' : serverError;
+        details.isNotEmpty ? '$baseMsg\n• ${details.join('\n• ')}' : baseMsg;
     throw NetworkOrServerException(fullMessage);
   }
 }
