@@ -21,12 +21,23 @@ export async function createClient() {
 
   const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'server-client');
 
+  const cookieMap = new Map<string, string>(
+    cookieStore.getAll().map((c) => [c.name, c.value])
+  );
+
   return createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
       getAll() {
-        return cookieStore.getAll();
+        return Array.from(cookieMap.entries()).map(([name, value]) => ({ name, value }));
       },
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
+        cookiesToSet.forEach(({ name, value }) => {
+          if (value) {
+            cookieMap.set(name, value);
+          } else {
+            cookieMap.delete(name);
+          }
+        });
         try {
           cookiesToSet.forEach(({ name, value, options }) =>
             cookieStore.set(name, value, withHttpOnlyCookieOptions(options, isHttps))

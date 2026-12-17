@@ -41,6 +41,7 @@ export default function DriverPage() {
   const [cashSummary, setCashSummary] = useState<DriverCashSummary | null>(null);
   const [assignedRidesQueue, setAssignedRidesQueue] = useState<RideWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sessionVerified, setSessionVerified] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [operationalNotice, setOperationalNotice] = useState<OperationalNotice | null>(null);
@@ -85,13 +86,20 @@ export default function DriverPage() {
     try {
       const profile = await getCurrentUserProfileClient();
       if (!profile) {
+        setSessionVerified(false);
         setErrorMsg('No se pudo verificar la sesión del conductor.');
         return;
       }
 
+      setSessionVerified(true);
       const { driver: drv, error: drvErr } = await getDriverByProfileId(profile.id);
       if (drvErr || !drv) {
-        setErrorMsg('Tu usuario no está asociado a un perfil de motoquero registrado en la flota.');
+        setDriver(null);
+        setErrorMsg(
+          drvErr
+            ? `No se pudo cargar tu ficha de conductor: ${drvErr.message}`
+            : 'Tu usuario no está asociado a un perfil de motoquero registrado en la flota.'
+        );
         return;
       }
 
@@ -551,6 +559,18 @@ export default function DriverPage() {
           <div className="p-16 text-center text-slate-400 flex flex-col items-center gap-3">
             <Loader2 className="w-8 h-8 animate-spin text-[#FDDE12]" />
             <span className="text-sm font-bold">Cargando mis carreras...</span>
+          </div>
+        ) : !sessionVerified ? (
+          <div className="p-8 bg-[#1E293B] border border-rose-800/60 rounded-2xl text-center text-slate-300 space-y-3">
+            <AlertCircle className="w-10 h-10 mx-auto text-rose-400" />
+            <p className="text-base font-bold text-white">No se pudo verificar la sesión del conductor</p>
+            <p className="text-xs text-slate-400">Tu sesión Web pudo haber expirado o requerir revalidación. Intenta recargar o iniciar sesión nuevamente.</p>
+            <button
+              onClick={() => loadDriverData()}
+              className="px-4 py-2 bg-[#FDDE12] hover:bg-[#E5C800] text-[#0F172A] font-bold rounded-xl text-xs uppercase font-heading"
+            >
+              Reintentar Verificación
+            </button>
           </div>
         ) : !driver ? (
           <div className="p-8 bg-[#1E293B] border border-[#334155] rounded-2xl text-center text-slate-400 space-y-2">

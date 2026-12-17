@@ -59,6 +59,7 @@ export default function DriverBalancePage() {
   const [selectedMonth, setSelectedMonth] = useState<number | 'all'>('all');
   
   const [loading, setLoading] = useState(true);
+  const [sessionVerified, setSessionVerified] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Drilldown modal state
@@ -77,13 +78,20 @@ export default function DriverBalancePage() {
       try {
         const profile = await getCurrentUserProfileClient();
         if (!profile) {
-          if (isMounted) setErrorMsg('No se pudo verificar la sesión del conductor.');
+          if (isMounted) {
+            setSessionVerified(false);
+            setErrorMsg('No se pudo verificar la sesión del conductor.');
+          }
           return;
         }
 
+        if (isMounted) setSessionVerified(true);
         const { driver: drv, error: drvErr } = await getDriverByProfileId(profile.id);
         if (drvErr || !drv) {
-          if (isMounted) setErrorMsg('Tu usuario no está asociado a un perfil de motoquero registrado en la flota.');
+          if (isMounted) {
+            setDriver(null);
+            setErrorMsg('Tu usuario no está asociado a un perfil de motoquero registrado en la flota.');
+          }
           return;
         }
 
@@ -207,7 +215,13 @@ export default function DriverBalancePage() {
             <Loader2 className="w-8 h-8 animate-spin text-[#FDDE12]" />
             <span className="text-xs">Cargando mi balance financiero...</span>
           </div>
-        ) : !driver ? (
+        ) : !sessionVerified ? (
+        <div className="p-8 bg-[#1E293B] border border-rose-800/60 rounded-2xl text-center text-slate-300 space-y-2">
+          <AlertCircle className="w-8 h-8 mx-auto text-rose-400" />
+          <p className="text-sm font-semibold text-white">No se pudo verificar la sesión del conductor</p>
+          <p className="text-xs text-slate-400">Recarga la página o vuelve a iniciar sesión para continuar.</p>
+        </div>
+      ) : !driver ? (
           <div className="p-8 bg-[#1E293B] border border-[#334155] rounded-2xl text-center text-slate-400 space-y-2">
             <Bike className="w-10 h-10 mx-auto text-[#FDDE12]" />
             <p className="text-sm font-semibold text-white">Sin Perfil de Conductor Asignado</p>

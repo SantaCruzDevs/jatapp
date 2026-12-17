@@ -42,6 +42,20 @@ for (const rel of updatedFiles) {
   assert.doesNotMatch(src, /supabase\.auth\.getUser\(/, `${rel} must not call supabase.auth.getUser()`);
 }
 
+// 3b. Verify cookie refresh overlay & driver session/profile error separation
+const serverSrc = fs.readFileSync(path.join(APP_DIR, 'lib/supabase/server.ts'), 'utf8');
+assert.match(serverSrc, /cookieMap\.set\(name, value\)/);
+const proxySrc = fs.readFileSync(path.join(APP_DIR, 'app/api/supabase/[...path]/route.ts'), 'utf8');
+assert.match(proxySrc, /cookieMap\.set\(c\.name, c\.value\)/);
+const driversSvcSrc = fs.readFileSync(path.join(APP_DIR, 'lib/services/drivers.ts'), 'utf8');
+assert.match(driversSvcSrc, /\.eq\('profile_id', profileId\)\s*\.maybeSingle\(\)/);
+const driverPageSrc = fs.readFileSync(path.join(APP_DIR, 'app/(dashboard)/driver/page.tsx'), 'utf8');
+assert.match(driverPageSrc, /setSessionVerified\(false\)/);
+assert.match(driverPageSrc, /!sessionVerified/);
+const driverBalSrc = fs.readFileSync(path.join(APP_DIR, 'app/(dashboard)/driver/balance/page.tsx'), 'utf8');
+assert.match(driverBalSrc, /setSessionVerified\(false\)/);
+assert.match(driverBalSrc, /!sessionVerified/);
+
 console.log('UNIT PASS [GET /api/auth/me & HttpOnly browser callers]');
 
 // 4. Compile & test RBAC matrix (SUPERADMIN, ADMIN, immutable SUPERADMIN, null)

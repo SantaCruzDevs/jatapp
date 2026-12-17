@@ -59,14 +59,24 @@ async function handleProxy(
   const supabaseUrl = assertSafeSupabaseUrl(rawUrl, 'api/supabase-proxy');
   const isHttps = isHttpsEnvironment(request.url);
   const pendingCookies: { name: string; value: string; options: CookieOptions }[] = [];
+  const cookieMap = new Map<string, string>(
+    request.cookies.getAll().map((c) => [c.name, c.value])
+  );
 
   const supabaseServer = createServerClient(supabaseUrl, anonKey, {
     cookies: {
       getAll() {
-        return request.cookies.getAll();
+        return Array.from(cookieMap.entries()).map(([name, value]) => ({ name, value }));
       },
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
-        cookiesToSet.forEach((c) => pendingCookies.push(c));
+        cookiesToSet.forEach((c) => {
+          pendingCookies.push(c);
+          if (c.value) {
+            cookieMap.set(c.name, c.value);
+          } else {
+            cookieMap.delete(c.name);
+          }
+        });
       },
     },
   });

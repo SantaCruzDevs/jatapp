@@ -103,13 +103,13 @@ export async function getDriverByProfileId(profileId: string): Promise<{ driver:
       )
     `)
     .eq('profile_id', profileId)
-    .single();
+    .maybeSingle();
 
   if (error) {
     return { driver: null, error: new Error(error.message) };
   }
 
-  return { driver: data as DriverWithProfile, error: null };
+  return { driver: (data as DriverWithProfile) || null, error: null };
 }
 
 /**
