@@ -18,7 +18,8 @@ export interface CreateUserData {
   password: string;
   role: UserRole;
   // Optional Driver fields
-  movil_number?: number;
+  movil_mode?: 'auto' | 'manual';
+  movil_number?: number | null;
   vehicle_type?: string;
   vehicle_plate?: string;
   zone?: string;
@@ -220,7 +221,8 @@ export async function createUser(payload: CreateUserData): Promise<Profile> {
 
 export async function completeDriverProfile(payload: {
   profile_id: string;
-  movil_number: number;
+  movil_mode?: 'auto' | 'manual';
+  movil_number?: number | null;
   vehicle_type: string;
   vehicle_plate: string;
   zone: string;
@@ -243,6 +245,36 @@ export async function completeDriverProfile(payload: {
   }
 
   return json.driver as Driver;
+}
+
+export async function updateDriverMovilNumber(
+  targetUserId: string,
+  newMovilNumber: number,
+  reason?: string
+): Promise<{
+  changed: boolean;
+  driver: Driver;
+  previous_movil_number: number;
+  new_movil_number: number;
+  audit_seq?: number | null;
+  message: string;
+}> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'update_movil_number',
+      new_movil_number: newMovilNumber,
+      ...(reason && reason.trim() ? { reason: reason.trim() } : {}),
+    }),
+  });
+
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'No se pudo actualizar el número de móvil.');
+  }
+
+  return json;
 }
 
 

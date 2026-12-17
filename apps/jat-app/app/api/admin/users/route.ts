@@ -29,17 +29,28 @@ export async function POST(request: NextRequest) {
     // MODE B: Complete Driver Profile for Existing DRIVER User (action === 'complete_driver_profile')
     // =========================================================================
     if (body.action === 'complete_driver_profile') {
-      const { profile_id, movil_number, vehicle_type, vehicle_plate, zone } = body as {
+      const { profile_id, movil_mode, movil_number, vehicle_type, vehicle_plate, zone } = body as {
         profile_id: string;
-        movil_number: number;
+        movil_mode?: 'auto' | 'manual';
+        movil_number?: number | null;
         vehicle_type: string;
         vehicle_plate: string;
         zone: string;
       };
 
-      if (!profile_id || !movil_number || !vehicle_type || !vehicle_plate || !zone) {
+      const isManualMovil = movil_mode === 'manual' || (movil_mode !== 'auto' && movil_number !== undefined && movil_number !== null && String(movil_number).trim() !== '');
+      const parsedMovil = isManualMovil ? Number(movil_number) : null;
+
+      if (!profile_id || !vehicle_type || !vehicle_plate || !zone) {
         return NextResponse.json(
-          { error: 'Todos los campos de motoquero (Móvil, Vehículo, Placa, Zona) son obligatorios.' },
+          { error: 'Todos los campos de motoquero (Vehículo, Placa, Zona) son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
+      if (isManualMovil && (!Number.isInteger(parsedMovil) || (parsedMovil as number) < 1)) {
+        return NextResponse.json(
+          { error: 'El número de móvil manual debe ser un entero positivo mayor o igual a 1.' },
           { status: 400 }
         );
       }
@@ -80,24 +91,24 @@ export async function POST(request: NextRequest) {
       }
 
       // Server-Side movil_number Uniqueness Check against ACTIVE drivers (status != 'baja')
-      if (movil_number) {
+      if (isManualMovil && parsedMovil !== null) {
         const { data: existingMovil } = await supabaseAdmin
           .from('drivers')
           .select('id, movil_number')
-          .eq('movil_number', Number(movil_number))
+          .eq('movil_number', parsedMovil)
           .neq('status', 'baja')
           .maybeSingle();
 
         if (existingMovil) {
           return NextResponse.json(
-            { error: `El número de móvil #${movil_number} ya está registrado en la flota por otro conductor activo.` },
+            { error: `El número de móvil #${parsedMovil} ya está registrado en la flota por otro conductor activo.` },
             { status: 400 }
           );
         }
       }
 
-      // Insert new public.drivers row
-      const driverPayloadToInsert: any = {
+      // Insert new public.drivers row (NULL movil_number triggers automatic assignment; manual preserves value)
+      const driverPayloadToInsert: Record<string, unknown> = {
         profile_id,
         vehicle_type: vehicle_type.trim(),
         vehicle_plate: vehicle_plate.trim().toUpperCase(),
@@ -105,8 +116,8 @@ export async function POST(request: NextRequest) {
         rating: 5.00,
         status: 'available',
       };
-      if (movil_number) {
-        driverPayloadToInsert.movil_number = Number(movil_number);
+      if (isManualMovil && parsedMovil !== null) {
+        driverPayloadToInsert.movil_number = parsedMovil;
       }
 
       const { data: newDriverRecord, error: insertDriverErr } = await supabaseAdmin
@@ -138,6 +149,7 @@ export async function POST(request: NextRequest) {
       phone, 
       password, 
       role: targetRole,
+      movil_mode,
       movil_number,
       vehicle_type,
       vehicle_plate,
@@ -148,7 +160,8 @@ export async function POST(request: NextRequest) {
       phone?: string;
       password: string;
       role: UserRole;
-      movil_number?: number;
+      movil_mode?: 'auto' | 'manual';
+      movil_number?: number | null;
       vehicle_type?: string;
       vehicle_plate?: string;
       zone?: string;
@@ -186,6 +199,15 @@ export async function POST(request: NextRequest) {
     }
 
     // Server-Side Driver Fields Pre-Validation (if targetRole === 'DRIVER')
+    const isManualCreateMovil =
+      targetRole === 'DRIVER' &&
+      (movil_mode === 'manual' ||
+        (movil_mode !== 'auto' &&
+          movil_number !== undefined &&
+          movil_number !== null &&
+          String(movil_number).trim() !== ''));
+    const parsedCreateMovil = isManualCreateMovil ? Number(movil_number) : null;
+
     if (targetRole === 'DRIVER') {
       if (!vehicle_type || !vehicle_plate || !zone) {
         return NextResponse.json(
@@ -194,18 +216,25 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Check if movil_number already exists among ACTIVE drivers (status != 'baja') if specified
-      if (movil_number) {
+      if (isManualCreateMovil && (!Number.isInteger(parsedCreateMovil) || (parsedCreateMovil as number) < 1)) {
+        return NextResponse.json(
+          { error: 'El número de móvil manual debe ser un entero positivo mayor o igual a 1.' },
+          { status: 400 }
+        );
+      }
+
+      // Check if movil_number already exists among ACTIVE drivers (status != 'baja') if manual
+      if (isManualCreateMovil && parsedCreateMovil !== null) {
         const { data: existingMovil } = await supabaseAdmin
           .from('drivers')
           .select('id, movil_number')
-          .eq('movil_number', Number(movil_number))
+          .eq('movil_number', parsedCreateMovil)
           .neq('status', 'baja')
           .maybeSingle();
 
         if (existingMovil) {
           return NextResponse.json(
-            { error: `El número de móvil #${movil_number} ya está asignado a otro conductor activo.` },
+            { error: `El número de móvil #${parsedCreateMovil} ya está asignado a otro conductor activo.` },
             { status: 400 }
           );
         }
@@ -259,7 +288,7 @@ export async function POST(request: NextRequest) {
     // 3. If targetRole === 'DRIVER', insert public.drivers record with rollback protection
     let createdDriverData = null;
     if (targetRole === 'DRIVER') {
-      const driverPayloadToInsert: any = {
+      const driverPayloadToInsert: Record<string, unknown> = {
         profile_id: newUserId,
         vehicle_type: vehicle_type!.trim(),
         vehicle_plate: vehicle_plate!.trim().toUpperCase(),
@@ -267,8 +296,8 @@ export async function POST(request: NextRequest) {
         rating: 5.00,
         status: 'available',
       };
-      if (movil_number) {
-        driverPayloadToInsert.movil_number = Number(movil_number);
+      if (isManualCreateMovil && parsedCreateMovil !== null) {
+        driverPayloadToInsert.movil_number = parsedCreateMovil;
       }
 
       const { data: driverData, error: createDriverErr } = await supabaseAdmin

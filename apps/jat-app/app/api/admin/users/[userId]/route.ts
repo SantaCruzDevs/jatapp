@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import crypto from 'node:crypto';
+import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import { createClient as createServerClient } from '@/lib/supabase/server';
+import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 import {
   canAccessUserManagement,
   canAssignTargetRole,
@@ -47,25 +50,100 @@ export async function PATCH(
     }
 
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const action = body.action as UserManagementAction | undefined;
+    const action = body.action as (UserManagementAction | 'update_movil_number') | undefined;
 
     if (
       !action ||
-      !['edit_profile', 'change_role', 'reset_password', 'deactivate', 'reactivate'].includes(action)
+      !['edit_profile', 'change_role', 'reset_password', 'deactivate', 'reactivate', 'update_movil_number'].includes(action)
     ) {
       return NextResponse.json({ error: 'Acción administrativa no válida.' }, { status: 400 });
     }
+
+    const mappedAction: UserManagementAction = action === 'update_movil_number' ? 'edit_profile' : action;
 
     const authCheck = canManageTargetUser({
       actorRole,
       actorId: ctx.userId,
       targetRole: targetProfile.role,
       targetId: targetProfile.id,
-      action,
+      action: mappedAction,
     });
 
     if (!authCheck.allowed) {
       return NextResponse.json({ error: authCheck.reason || 'Permiso denegado.' }, { status: 403 });
+    }
+
+    if (action === 'update_movil_number') {
+      if (targetProfile.role !== 'DRIVER') {
+        return NextResponse.json(
+          { error: 'Solo los usuarios con rol DRIVER poseen número de móvil asignable.' },
+          { status: 400 }
+        );
+      }
+
+      const rawMovil = Number(body.new_movil_number);
+      if (!Number.isInteger(rawMovil) || rawMovil < 1) {
+        return NextResponse.json(
+          { error: 'El número de móvil debe ser un entero positivo mayor o igual a 1.' },
+          { status: 400 }
+        );
+      }
+
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : null;
+
+      const { data: driverRow, error: drvErr } = await supabaseAdmin
+        .from('drivers')
+        .select('id')
+        .eq('profile_id', userId)
+        .maybeSingle();
+
+      if (drvErr || !driverRow) {
+        return NextResponse.json(
+          { error: 'El conductor aún no tiene ficha registrada en la flota.' },
+          { status: 404 }
+        );
+      }
+
+      let userClient;
+      if (ctx.transport === 'bearer' && ctx.accessToken) {
+        const supabaseUrl = assertSafeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, 'api/admin/users:movil');
+        const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+        if (!anonKey) {
+          return NextResponse.json({ error: 'Configuración Supabase incompleta.' }, { status: 500 });
+        }
+        userClient = createSupabaseClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: `Bearer ${ctx.accessToken}` } },
+          auth: { autoRefreshToken: false, persistSession: false },
+        });
+      } else {
+        userClient = await createServerClient();
+      }
+
+      const { data: rpcData, error: rpcErr } = await userClient.rpc('update_driver_movil_number_atomic', {
+        p_driver_id: driverRow.id,
+        p_new_movil_number: rawMovil,
+        p_reason: reason,
+      });
+
+      if (rpcErr) {
+        const status = rpcErr.code === '42501' ? 403 : 400;
+        return NextResponse.json({ error: rpcErr.message }, { status });
+      }
+
+      const result = (rpcData || {}) as {
+        changed?: boolean;
+        driver?: unknown;
+        previous_movil_number?: number;
+        new_movil_number?: number;
+        audit_seq?: number | null;
+      };
+
+      return NextResponse.json({
+        ...result,
+        message: result.changed
+          ? `Número de móvil actualizado de #${result.previous_movil_number} a #${result.new_movil_number}.`
+          : `El conductor ya tiene asignado el Móvil #${rawMovil}.`,
+      });
     }
 
     if (action === 'edit_profile') {

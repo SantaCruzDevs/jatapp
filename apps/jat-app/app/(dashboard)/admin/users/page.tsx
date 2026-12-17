@@ -8,6 +8,7 @@ import {
   updateProfileRole,
   createUser,
   completeDriverProfile,
+  updateDriverMovilNumber,
   resetUserPassword,
   deactivateUser,
   reactivateUser,
@@ -70,6 +71,8 @@ export default function UsersAdminPage() {
   const [editName, setEditName] = useState<string>('');
   const [editPhone, setEditPhone] = useState<string>('');
   const [editRole, setEditRole] = useState<UserRole>('CLIENT_USER');
+  const [editMovilNumber, setEditMovilNumber] = useState<string>('');
+  const [editMovilReason, setEditMovilReason] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [uploadingPhoto, setUploadingPhoto] = useState<boolean>(false);
 
@@ -85,7 +88,9 @@ export default function UsersAdminPage() {
   const [avatarErrorMsg, setAvatarErrorMsg] = useState<string | null>(null);
 
   // Additional Driver fields for create user
+  const [createMovilMode, setCreateMovilMode] = useState<'auto' | 'manual'>('auto');
   const [createMovilNumber, setCreateMovilNumber] = useState<string>('');
+  const [createAutoSuggestedMovil, setCreateAutoSuggestedMovil] = useState<string>('');
   const [createVehicleType, setCreateVehicleType] = useState<string>('');
   const [createVehiclePlate, setCreateVehiclePlate] = useState<string>('');
   const [createZone, setCreateZone] = useState<string>('');
@@ -95,14 +100,18 @@ export default function UsersAdminPage() {
   useEffect(() => {
     if (isCreateModalOpen && createRole === 'DRIVER') {
       getNextAvailableMovilNumber().then((movil) => {
-        setCreateMovilNumber(String(movil));
+        setCreateAutoSuggestedMovil(String(movil));
+        if (createMovilMode === 'auto') {
+          setCreateMovilNumber(String(movil));
+        }
       }).catch((err) => console.warn('Error fetching next movil:', err));
     }
-  }, [isCreateModalOpen, createRole]);
+  }, [isCreateModalOpen, createRole, createMovilMode]);
 
   // Modal complete existing driver profile state
   const [isCompleteDriverModalOpen, setIsCompleteDriverModalOpen] = useState<boolean>(false);
   const [completingProfile, setCompletingProfile] = useState<ProfileWithDriver | null>(null);
+  const [completeMovilMode, setCompleteMovilMode] = useState<'auto' | 'manual'>('manual');
   const [completeMovilNumber, setCompleteMovilNumber] = useState<string>('');
   const [completeVehicleType, setCompleteVehicleType] = useState<string>('');
   const [completeVehiclePlate, setCompleteVehiclePlate] = useState<string>('');
@@ -239,7 +248,9 @@ export default function UsersAdminPage() {
     setCreateEmail('');
     setCreatePhone('');
     setCreatePassword('');
+    setCreateMovilMode('auto');
     setCreateMovilNumber('');
+    setCreateAutoSuggestedMovil('');
     setCreateVehicleType('');
     setCreateVehiclePlate('');
     setCreateZone('');
@@ -297,7 +308,8 @@ export default function UsersAdminPage() {
 
     try {
       const driverPayload = createRole === 'DRIVER' ? {
-        movil_number: Number(createMovilNumber),
+        movil_mode: createMovilMode,
+        ...(createMovilMode === 'manual' ? { movil_number: Number(createMovilNumber) } : {}),
         vehicle_type: createVehicleType,
         vehicle_plate: createVehiclePlate,
         zone: createZone,
@@ -322,8 +334,8 @@ export default function UsersAdminPage() {
         }
       }
 
-      setSuccessMsg(createRole === 'DRIVER' 
-        ? `Motoquero Móvil #${createMovilNumber} (${createName}) creado y configurado exitosamente.${photoNotice}`
+      setSuccessMsg(createRole === 'DRIVER'
+        ? `Motoquero ${createMovilMode === 'manual' ? `Móvil #${createMovilNumber}` : '(asignación automática)'} (${createName}) creado y configurado exitosamente.${photoNotice}`
         : `Usuario ${createName} (${createEmail}) creado e inicializado exitosamente.${photoNotice}`
       );
       closeCreateModal();
@@ -386,7 +398,11 @@ export default function UsersAdminPage() {
   // Complete Existing Driver Profile Handler
   const openCompleteDriverModal = (profile: ProfileWithDriver) => {
     setCompletingProfile(profile);
+    setCompleteMovilMode('manual');
     setCompleteMovilNumber('');
+    getNextAvailableMovilNumber().then((movil) => {
+      setCreateAutoSuggestedMovil(String(movil));
+    }).catch(() => {});
     setCompleteVehicleType('');
     setCompleteVehiclePlate('');
     setCompleteZone('');
@@ -409,15 +425,16 @@ export default function UsersAdminPage() {
     setSuccessMsg(null);
 
     try {
-      await completeDriverProfile({
+      const createdDriver = await completeDriverProfile({
         profile_id: completingProfile.id,
-        movil_number: Number(completeMovilNumber),
+        movil_mode: completeMovilMode,
+        ...(completeMovilMode === 'manual' ? { movil_number: Number(completeMovilNumber) } : {}),
         vehicle_type: completeVehicleType,
         vehicle_plate: completeVehiclePlate,
         zone: completeZone,
       });
 
-      setSuccessMsg(`Ficha de motoquero Móvil #${completeMovilNumber} vinculada exitosamente a ${completingProfile.full_name}.`);
+      setSuccessMsg(`Ficha de motoquero Móvil #${createdDriver.movil_number} vinculada exitosamente a ${completingProfile.full_name}.`);
       closeCompleteDriverModal();
       fetchUsers();
     } catch (err: any) {
@@ -433,6 +450,8 @@ export default function UsersAdminPage() {
     setEditName(profile.full_name);
     setEditPhone(profile.phone || '');
     setEditRole(profile.role);
+    setEditMovilNumber(profile.driver?.movil_number ? String(profile.driver.movil_number) : '');
+    setEditMovilReason('');
     setErrorMsg(null);
     setSuccessMsg(null);
   };
@@ -465,6 +484,20 @@ export default function UsersAdminPage() {
       // 2. Update role if changed
       if (editRole !== editingProfile.role) {
         await updateProfileRole(editingProfile.id, editRole);
+      }
+
+      // 3. Update driver movil_number if DRIVER with driver record and changed
+      if (
+        editingProfile.role === 'DRIVER' &&
+        editingProfile.driver &&
+        editMovilNumber.trim() !== '' &&
+        Number(editMovilNumber) !== Number(editingProfile.driver.movil_number)
+      ) {
+        await updateDriverMovilNumber(
+          editingProfile.id,
+          Number(editMovilNumber),
+          editMovilReason
+        );
       }
 
       setSuccessMsg(`Perfil de ${editName} actualizado exitosamente.`);
@@ -925,22 +958,72 @@ export default function UsersAdminPage() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                        Número de Móvil (Asignación Automática) *
-                      </label>
-                      <div className="relative">
-                        <input
-                          type="text"
-                          readOnly
-                          value={createMovilNumber ? `Móvil #${createMovilNumber}` : 'Calculando menor número disponible...'}
-                          className="w-full bg-[#0F172A] border border-[#334155] text-[#FDDE12] font-bold text-xs rounded-lg px-3 py-2 cursor-not-allowed"
-                        />
-                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/60 font-semibold">
-                          Automático
-                        </span>
+                    <div className="sm:col-span-2">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-[11px] font-semibold text-slate-300">
+                          Número de Móvil *
+                        </label>
+                        <div className="inline-flex rounded-lg bg-[#1E293B] border border-[#334155] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCreateMovilMode('auto');
+                              setCreateMovilNumber(createAutoSuggestedMovil);
+                            }}
+                            className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                              createMovilMode === 'auto'
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Automático
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCreateMovilMode('manual');
+                              setCreateMovilNumber('');
+                            }}
+                            className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                              createMovilMode === 'manual'
+                                ? 'bg-[#FDDE12] text-[#0F172A]'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Manual
+                          </button>
+                        </div>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-1">El menor número entero libre será reservado atómicamente por el sistema.</p>
+                      {createMovilMode === 'auto' ? (
+                        <>
+                          <div className="relative">
+                            <input
+                              type="text"
+                              readOnly
+                              value={createAutoSuggestedMovil ? `Móvil #${createAutoSuggestedMovil}` : 'Calculando menor número disponible...'}
+                              className="w-full bg-[#0F172A] border border-[#334155] text-[#FDDE12] font-bold text-xs rounded-lg px-3 py-2 cursor-not-allowed"
+                            />
+                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/60 font-semibold">
+                              Automático
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-400 mt-1">El menor número entero libre será reservado atómicamente por el sistema.</p>
+                        </>
+                      ) : (
+                        <>
+                          <input
+                            type="number"
+                            required
+                            min="1"
+                            step="1"
+                            placeholder="Ingrese el número de móvil asignado por Central (ej. 25)"
+                            value={createMovilNumber}
+                            onChange={(e) => setCreateMovilNumber(e.target.value)}
+                            className="w-full bg-[#1E293B] border border-[#FDDE12]/50 text-[#FDDE12] font-bold text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-[#FDDE12]"
+                          />
+                          <p className="text-[10px] text-slate-400 mt-1">Se verificará atómicamente que el número no esté ocupado por otro conductor activo.</p>
+                        </>
+                      )}
                     </div>
 
                     <div>
@@ -1040,19 +1123,55 @@ export default function UsersAdminPage() {
 
             <form onSubmit={handleCompleteDriverSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    Número de Móvil *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    placeholder="Ej. 101"
-                    value={completeMovilNumber}
-                    onChange={(e) => setCompleteMovilNumber(e.target.value)}
-                    className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#FDDE12]"
-                  />
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                      Número de Móvil *
+                    </label>
+                    <div className="inline-flex rounded-lg bg-[#0F172A] border border-[#334155] p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setCompleteMovilMode('auto')}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                          completeMovilMode === 'auto'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Automático
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompleteMovilMode('manual')}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                          completeMovilMode === 'manual'
+                            ? 'bg-[#FDDE12] text-[#0F172A]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Manual
+                      </button>
+                    </div>
+                  </div>
+                  {completeMovilMode === 'auto' ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={createAutoSuggestedMovil ? `Automático (sugerido #${createAutoSuggestedMovil})` : 'Automático (menor disponible)'}
+                      className="w-full bg-[#0F172A] border border-[#334155] text-emerald-300 font-bold text-xs rounded-xl px-3.5 py-2.5 cursor-not-allowed"
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      required
+                      min="1"
+                      step="1"
+                      placeholder="Ej. 101"
+                      value={completeMovilNumber}
+                      onChange={(e) => setCompleteMovilNumber(e.target.value)}
+                      className="w-full bg-[#0F172A] border border-[#334155] text-slate-100 text-xs rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#FDDE12]"
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -1260,6 +1379,41 @@ export default function UsersAdminPage() {
                   </p>
                 )}
               </div>
+
+              {editingProfile?.role === 'DRIVER' && editingProfile.driver && (
+                <div className="p-3.5 bg-[#0F172A] border border-[#FDDE12]/30 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-[#FDDE12] uppercase tracking-wider">
+                      Número de Móvil en Flota
+                    </label>
+                    <span className="text-[10px] text-slate-400">
+                      Actual: #{editingProfile.driver.movil_number}
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editMovilNumber}
+                    onChange={(e) => setEditMovilNumber(e.target.value)}
+                    className="w-full bg-[#1E293B] border border-[#334155] text-[#FDDE12] font-bold text-xs rounded-xl px-3.5 py-2 focus:outline-none focus:border-[#FDDE12]"
+                  />
+                  {editMovilNumber.trim() !== '' &&
+                    Number(editMovilNumber) !== Number(editingProfile.driver.movil_number) && (
+                      <input
+                        type="text"
+                        placeholder="Motivo del cambio de móvil (opcional, queda en auditoría)"
+                        value={editMovilReason}
+                        onChange={(e) => setEditMovilReason(e.target.value)}
+                        className="w-full bg-[#1E293B] border border-[#334155] text-slate-200 text-xs rounded-xl px-3.5 py-2 focus:outline-none focus:border-[#FDDE12]"
+                      />
+                    )}
+                  <p className="text-[10px] text-slate-400">
+                    Solo editable si el conductor no tiene carreras en curso. Preserva carreras y liquidaciones históricas.
+                  </p>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-[#334155] flex items-center justify-end gap-3">
                 <button
