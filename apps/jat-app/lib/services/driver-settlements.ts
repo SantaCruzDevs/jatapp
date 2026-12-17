@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 import { getJatOperationalWeek } from '@/lib/utils/date-helpers';
 import { DriverSettlement, DriverSettlementItem, Ride, PaymentMethod } from '@/types/database.types';
 
@@ -707,8 +708,7 @@ export async function createDriverSettlement(params: {
   status?: 'draft' | 'completed';
 }): Promise<{ settlement: DriverSettlement | null; error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const { summary, error: summaryErr } = await getDriverCashSummary(
     params.driver_id,
@@ -769,8 +769,7 @@ export async function updateSettlementStatus(
   newStatus: 'completed' | 'voided'
 ): Promise<{ error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const { error } = await supabase
     .from('driver_settlements')

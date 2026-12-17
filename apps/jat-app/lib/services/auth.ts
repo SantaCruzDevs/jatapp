@@ -82,18 +82,48 @@ export async function loginWithCredentials(
   }
 }
 
+export interface CurrentAuthSessionClient {
+  user: {
+    id: string;
+    email: string | null;
+  };
+  profile: Profile;
+}
+
+export async function getCurrentAuthSessionClient(): Promise<CurrentAuthSessionClient | null> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data?.authenticated || !data?.user?.id || !data?.profile) {
+      return null;
+    }
+
+    return {
+      user: {
+        id: data.user.id as string,
+        email: (data.user.email as string | null) ?? null,
+      },
+      profile: data.profile as Profile,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getCurrentUserProfileClient(): Promise<Profile | null> {
-  const supabase = createBrowserClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return null;
+  const session = await getCurrentAuthSessionClient();
+  return session?.profile ?? null;
+}
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  return (profile as Profile) || null;
+export async function getCurrentUserIdClient(): Promise<string | null> {
+  const session = await getCurrentAuthSessionClient();
+  return session?.user.id ?? null;
 }
 
 export async function logoutUser() {

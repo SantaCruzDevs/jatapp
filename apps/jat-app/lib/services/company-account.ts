@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient, getCurrentUserProfileClient } from '@/lib/services/auth';
 import { Company, CompanyTaxMode } from '@/types/database.types';
 import { formatTicketCode } from '@/lib/services/tickets';
 import {
@@ -106,20 +107,12 @@ async function assertFinancialAccountAccess(
   supabase: ReturnType<typeof createClient>,
   companyId?: string
 ): Promise<Error | null> {
-  const { data: { user }, error: authErr } = await supabase.auth.getUser();
-  if (authErr || !user) {
+  const profile = await getCurrentUserProfileClient();
+  if (!profile || !profile.is_active) {
     return new Error('Sesión no válida o expirada.');
   }
 
-  const { data: profile, error: profErr } = await supabase
-    .from('profiles')
-    .select('role, is_active')
-    .eq('id', user.id)
-    .single();
-
-  if (profErr || !profile || !profile.is_active) {
-    return new Error('Cuenta inactiva o no autorizada.');
-  }
+  const user = { id: profile.id };
 
   if (['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR'].includes(profile.role)) {
     return null;
@@ -870,8 +863,7 @@ export async function registerCompanyAdjustment(params: {
   }
 
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const adjType =
     params.adjustment_type || (params.amount < 0 ? 'credit_discount' : 'charge_increase');

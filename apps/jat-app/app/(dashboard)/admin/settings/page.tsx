@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Topbar from '@/components/layout/Topbar';
 import { getSystemSettings, saveSystemSettings, TicketFormat } from '@/lib/services/system-settings';
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserProfileClient } from '@/lib/services/auth';
 import { UserRole } from '@/types/database.types';
 import { 
   Settings, 
@@ -41,21 +42,13 @@ export default function SettingsAdminPage() {
   const [showBackupConfirmModal, setShowBackupConfirmModal] = useState<boolean>(false);
   const [pendingBackupState, setPendingBackupState] = useState<boolean | null>(null);
 
-  // 1. Load active user role
+  // 1. Load active user role via BFF HttpOnly session (/api/auth/me)
   useEffect(() => {
     async function loadUserRole() {
       try {
-        const supabase = createClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          const { data: prof } = await supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', user.id)
-            .single();
-          if (prof?.role) {
-            setActiveUserRole(prof.role as UserRole);
-          }
+        const prof = await getCurrentUserProfileClient();
+        if (prof?.role) {
+          setActiveUserRole(prof.role as UserRole);
         }
       } catch (e) {
         console.error('Error loading active role:', e);

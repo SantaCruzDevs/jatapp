@@ -1,4 +1,5 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 import {
   Company,
   CompanyTaxMode,
@@ -456,7 +457,7 @@ export async function addCompanyFavoriteDriver(
   notes?: string
 ): Promise<CompanyFavoriteDriver> {
   const supabase = createBrowserClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const userId = await getCurrentUserIdClient();
 
   const { data, error } = await supabase
     .from('company_favorite_drivers')
@@ -465,7 +466,7 @@ export async function addCompanyFavoriteDriver(
       driver_id: driverId,
       notes: notes?.trim() || null,
       is_active: true,
-      created_by: user?.id || null
+      created_by: userId
     })
     .select(`
       id,

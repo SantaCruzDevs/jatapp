@@ -11,6 +11,7 @@ import { getCompanies, getCompanyDestinations } from '@/lib/services/companies';
 import { getRideTimeline, RideTimelineWithActor } from '@/lib/services/ride-timeline';
 import { Company, RideStatus, RidePriority, PaymentMethod, ReassignmentReasonCategory, CompanyDestination } from '@/types/database.types';
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserProfileClient } from '@/lib/services/auth';
 import { getDispatchSettings, saveDispatchSettings, DispatchSettings } from '@/lib/services/settings';
 import {
   saveOfflineRide,
@@ -378,11 +379,11 @@ export default function OperationsPage() {
       let fetchedCompanies: Company[] = [];
 
       try {
-        const [ridesRes, driversRes, compData, authData, activeSettings] = await Promise.all([
+        const [ridesRes, driversRes, compData, currentProfile, activeSettings] = await Promise.all([
           getRides({ search: searchQuery }),
           getDrivers(),
           getCompanies(),
-          supabase.auth.getUser(),
+          getCurrentUserProfileClient(),
           getDispatchSettings(),
         ]);
 
@@ -404,16 +405,11 @@ export default function OperationsPage() {
         if (compData) fetchedCompanies = compData;
         if (activeSettings) setSettings(activeSettings);
 
-        if (authData.data.user?.id) {
-          const { data: prof } = await supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', authData.data.user.id)
-            .single();
-          if (prof?.role) setCurrentUserRole(prof.role);
+        if (currentProfile?.id) {
+          if (currentProfile.role) setCurrentUserRole(currentProfile.role);
 
           try {
-            const perms = await getUserPermissions(authData.data.user.id);
+            const perms = await getUserPermissions(currentProfile.id);
             const canCancel = perms.some((p) => p.permission_key === 'tickets.cancel');
             setHasCancelPermission(canCancel);
             const canReassign = perms.some((p) => p.permission_key === 'rides.reassign');

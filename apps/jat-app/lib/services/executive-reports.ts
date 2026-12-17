@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 import { Company, PaymentMethod, Ride } from '@/types/database.types';
 import {
   buildDriverPerformanceEvolution,
@@ -805,8 +806,7 @@ export async function savePeriodClosing(
   auditPayload?: Record<string, unknown>
 ): Promise<{ closing: Record<string, unknown> | null; error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const insertPayload = {
     period_start: metrics.period_start,

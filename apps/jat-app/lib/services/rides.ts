@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 import { Ride, RideStatus, RidePriority, PaymentMethod } from '@/types/database.types';
 import { addTimelineEvent } from './ride-timeline';
 import { updateDriverStatus } from './drivers';
@@ -179,8 +180,7 @@ export async function createRide(params: {
 
   const supabase = createClient();
 
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   // Fetch official atomic server-side ride code from PostgreSQL (SJ-YYMM-NNNNNN / TK-YYMM-NNNNNN)
   const { data: serverRideCode, error: rpcError } = await supabase.rpc('generate_next_ride_code', {
@@ -368,8 +368,7 @@ export async function requestSurcharge(
  */
 export async function approveSurcharge(rideId: string): Promise<{ error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const { data: currentRide, error: fetchErr } = await supabase
     .from('rides')
@@ -425,8 +424,7 @@ export async function rejectSurcharge(
   rejectionReason?: string
 ): Promise<{ error: Error | null }> {
   const supabase = createClient();
-  const { data: authData } = await supabase.auth.getUser();
-  const userId = authData.user?.id || null;
+  const userId = await getCurrentUserIdClient();
 
   const { data: currentRide, error: fetchErr } = await supabase
     .from('rides')

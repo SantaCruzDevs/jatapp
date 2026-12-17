@@ -22,6 +22,7 @@ import {
 import { getNextAvailableMovilNumber } from '@/lib/services/drivers';
 import { uploadAvatar, deleteAvatar, validateAvatarFile, resolveAvatarUrl } from '@/lib/services/storage';
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserProfileClient } from '@/lib/services/auth';
 import { UserRole } from '@/types/database.types';
 import { 
   Users, 
@@ -187,16 +188,14 @@ export default function UsersAdminPage() {
     }
   };
 
-  // Load active user profile role
+  // Load active user profile role via BFF HttpOnly session (/api/auth/me)
   useEffect(() => {
     async function loadActiveRole() {
       try {
-        const supabase = createClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          setActiveUserId(user.id);
-          const { data: prof } = await supabase.from('profiles').select('role').eq('id', user.id).single();
-          if (prof?.role) {
+        const prof = await getCurrentUserProfileClient();
+        if (prof) {
+          setActiveUserId(prof.id);
+          if (prof.role) {
             setActiveUserRole(prof.role as UserRole);
           }
         }

@@ -1,4 +1,5 @@
 import { createClient as createBrowserClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 import {
   CompanyContract,
   CompanyContractStatus,
@@ -120,7 +121,8 @@ export async function createCompanyContract(
   const supabase = createBrowserClient();
 
   // Get current user id for created_by audit
-  const { data: { user } } = await supabase.auth.getUser();
+  const userId = await getCurrentUserIdClient();
+  const user = userId ? { id: userId } : null;
 
   const insertData = {
     company_id: payload.company_id,

@@ -50,6 +50,7 @@ import { SelectedTicketDetailModal } from '@/app/(dashboard)/clients/companies/[
 import { EditCompanyModal } from '@/app/(dashboard)/clients/companies/[companyId]/components/EditCompanyModal';
 import { getPaymentLiquidationData, generatePaymentLiquidationPDF } from '@/lib/services/liquidation-pdf';
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserProfileClient } from '@/lib/services/auth';
 
 interface AdminCompanyAccountPageProps {
   params: Promise<{
@@ -239,20 +240,15 @@ export default function AdminCompanyAccountPage({ params }: AdminCompanyAccountP
 
     try {
       const supabase = createClient();
-      const [sumRes, movRes, compRes, authRes] = await Promise.all([
+      const [sumRes, movRes, compRes, prof] = await Promise.all([
         getCompanyAccountSummary(companyId),
         getCompanyAccountMovements(companyId, startIso, endIso, { includeVoided: true }),
         supabase.from('companies').select('email').eq('id', companyId).single(),
-        supabase.auth.getUser(),
+        getCurrentUserProfileClient(),
       ]);
 
-      if (authRes.data.user?.id) {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', authRes.data.user.id)
-          .single();
-        if (prof?.role) setActorRole(prof.role);
+      if (prof?.role) {
+        setActorRole(prof.role);
       }
 
       if (sumRes.summary) setSummary(sumRes.summary);

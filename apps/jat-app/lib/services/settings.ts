@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { getCurrentUserIdClient } from '@/lib/services/auth';
 
 export interface DispatchSettings {
   unassignedYellowMin: number;
@@ -71,8 +72,7 @@ export async function saveDispatchSettings(
 
     let targetProfileId = profileId;
     if (!targetProfileId) {
-      const { data: authData } = await supabase.auth.getUser();
-      targetProfileId = authData.user?.id || null;
+      targetProfileId = await getCurrentUserIdClient();
     }
 
     if (!targetProfileId) {
