@@ -22,12 +22,101 @@ let connectionState: ConnectionState = {
 
 const listeners = new Set<(state: ConnectionState) => void>();
 
+let monitorInitialized = false;
+let healthIntervalId: ReturnType<typeof setInterval> | null = null;
+let currentIntervalMs = 60000;
+
+function isTabVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState === 'visible';
+}
+
+function stopHealthTicker() {
+  if (healthIntervalId !== null) {
+    clearInterval(healthIntervalId);
+    healthIntervalId = null;
+  }
+}
+
+function startHealthTicker() {
+  if (typeof window === 'undefined') return;
+  if (listeners.size === 0 || !isTabVisible()) {
+    stopHealthTicker();
+    return;
+  }
+
+  const desiredMs = connectionState.isContingencyMode ? 15000 : 60000;
+  if (healthIntervalId !== null && currentIntervalMs === desiredMs) {
+    return;
+  }
+
+  stopHealthTicker();
+  currentIntervalMs = desiredMs;
+  healthIntervalId = setInterval(() => {
+    if (listeners.size === 0 || !isTabVisible()) {
+      stopHealthTicker();
+      return;
+    }
+    void checkRealBackendHealth();
+  }, desiredMs);
+}
+
+const handleOnline = () => {
+  if (isTabVisible()) {
+    void checkRealBackendHealth();
+  }
+  startHealthTicker();
+};
+
+const handleOffline = () => {
+  updateState(false, false);
+};
+
+const handleVisibilityChange = () => {
+  if (!isTabVisible()) {
+    stopHealthTicker();
+    return;
+  }
+
+  if (listeners.size > 0) {
+    const lastMs = Date.parse(connectionState.lastCheckedAt);
+    const stale = Number.isNaN(lastMs) || Date.now() - lastMs >= 30000;
+    if (connectionState.isContingencyMode || stale) {
+      void checkRealBackendHealth();
+    }
+    startHealthTicker();
+  }
+};
+
+function ensureMonitorInitialized() {
+  if (typeof window === 'undefined' || monitorInitialized) return;
+  monitorInitialized = true;
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+}
+
+export function stopConnectionMonitor(): void {
+  stopHealthTicker();
+  if (typeof window !== 'undefined' && monitorInitialized) {
+    window.removeEventListener('online', handleOnline);
+    window.removeEventListener('offline', handleOffline);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    monitorInitialized = false;
+  }
+}
+
 export function subscribeConnectionStatus(callback: (state: ConnectionState) => void): () => void {
+  ensureMonitorInitialized();
   listeners.add(callback);
+  startHealthTicker();
   // Send initial state
   callback(connectionState);
   return () => {
     listeners.delete(callback);
+    if (listeners.size === 0) {
+      stopHealthTicker();
+    }
   };
 }
 
@@ -102,21 +191,6 @@ function updateState(online: boolean, backendReachable: boolean) {
 
   if (changed) {
     notifyListeners();
+    startHealthTicker();
   }
-}
-
-// Global window event bindings
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    checkRealBackendHealth();
-  });
-
-  window.addEventListener('offline', () => {
-    updateState(false, false);
-  });
-
-  // Regular 15s health check ticker
-  setInterval(() => {
-    checkRealBackendHealth();
-  }, 15000);
 }

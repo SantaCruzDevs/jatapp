@@ -47,6 +47,7 @@
 > - **SIGUIENTE ACCIÓN RECOMENDADA:**
 >   1. Leer `AGENTS.md`, `DECISIONS.md` (`D-048`, `D-053`, `D-055`, `D-060`), `FASE03_REMEDIATION_DESIGN.md`, `FASE03_REMEDIATION_TEST_PLAN.md` y `FASE03_BLOQUE_C_DISCOVERY_REPORT.md`.
 >   2. Solicitar autorización expresa para implementación local + validación PG17 (`DB` + `DB_RB`) de **BLOQUE C**.
+>   3. **FASE 03 — FASE 1 (Realtime SSE y Control de Costos, `2026-12-21`):** `QA COMPLETE (LOCAL)` ([FASE03_PHASE1_FINAL_VERIFICATION_REPORT.md](FASE03_PHASE1_FINAL_VERIFICATION_REPORT.md)) + Compatibilidad Android `COMPATIBLE — PASS` ([FASE03_PHASE1_ANDROID_COMPATIBILITY_REPORT.md](FASE03_PHASE1_ANDROID_COMPATIBILITY_REPORT.md)) (`tsc`/`eslint`/`next build 40/40`/`git diff --check`/`flutter analyze`/`flutter test 48/48` `PASS`; Pruebas A–D Web + escenarios `1–9` Android/Staging `PASS`).
 >
 > **HISTORIAL PREVIO (`2026-12-15` — `P0-05` cerrado en `e744ff5` | `ANDROID DRIVER — FASE 02`: Discovery `Core + Onboarding` consolidado):**
 > - **Cierre `P0-05` (`D-059`):** `IMPLEMENTED — INTEGRATED IN STAGING — E2E GROUP 1 PASSED — GROUP 2 PASSED` (`6ff386c1` / `e744ff5`). Producción intacta.

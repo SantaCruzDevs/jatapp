@@ -1,9 +1,60 @@
 import { type NextRequest } from 'next/server';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
-import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import {
+  decodeJwtIatSeconds,
+  isTokenIssuedBeforeCutoff,
+  requireActiveApiUser,
+} from '@/lib/auth/require-active-user';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
 
 const CENTRAL_ROLES = new Set(['SUPERADMIN', 'ADMIN', 'SUPERVISOR', 'OPERATOR']);
+const ALLOWED_ROLES = new Set([...CENTRAL_ROLES, 'DRIVER']);
+
+const DRIVER_SAFE_FIELDS = [
+  'id',
+  'ride_code',
+  'driver_id',
+  'customer_id',
+  'company_id',
+  'status',
+  'created_at',
+  'requester_person',
+  'origin_address',
+  'destination_address',
+  'fare_amount',
+  'total_fare',
+  'surcharge_amount',
+  'surcharge_status',
+  'surcharge_reason',
+  'payment_method',
+  'notes',
+  'fare_status',
+] as const;
+
+function decodeJwtExpSeconds(accessToken: string | null | undefined): number | null {
+  if (!accessToken || typeof accessToken !== 'string') return null;
+  const parts = accessToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: number };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeDriverRideRecord(
+  record: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!record || typeof record !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  for (const key of DRIVER_SAFE_FIELDS) {
+    if (key in record) {
+      out[key] = record[key];
+    }
+  }
+  return out;
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -18,11 +69,28 @@ export async function GET(request: NextRequest) {
     return auth.response;
   }
 
-  if (!CENTRAL_ROLES.has(auth.ctx.role)) {
+  if (!ALLOWED_ROLES.has(auth.ctx.role)) {
     return new Response(JSON.stringify({ error: 'Rol no autorizado para Realtime.' }), {
       status: 403,
       headers: { 'Content-Type': 'application/json' },
     });
+  }
+
+  let resolvedDriverId: string | null = null;
+  if (auth.ctx.role === 'DRIVER') {
+    const { data: driverRow, error: driverErr } = await auth.supabaseAdmin
+      .from('drivers')
+      .select('id, status')
+      .eq('profile_id', auth.ctx.userId)
+      .maybeSingle();
+
+    if (driverErr || !driverRow || driverRow.status === 'baja') {
+      return new Response(JSON.stringify({ error: 'Conductor no habilitado para Realtime.' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    resolvedDriverId = driverRow.id;
   }
 
   const supabaseUrl = assertSafeSupabaseUrl(
@@ -37,15 +105,39 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  const userAccessToken = auth.ctx.accessToken;
+  const userId = auth.ctx.userId;
+  const userRole = auth.ctx.role;
+  const jwtExpSeconds = decodeJwtExpSeconds(userAccessToken);
+  const jwtIatSeconds = decodeJwtIatSeconds(userAccessToken);
+
   const realtimeClient = createSupabaseClient(supabaseUrl, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  realtimeClient.realtime.setAuth(auth.ctx.accessToken);
+  realtimeClient.realtime.setAuth(userAccessToken);
 
   const encoder = new TextEncoder();
   let closed = false;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let rotateTimer: ReturnType<typeof setTimeout> | null = null;
   let channel: ReturnType<typeof realtimeClient.channel> | null = null;
+  let heartbeatCount = 0;
+
+  const cleanup = () => {
+    closed = true;
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    if (rotateTimer) {
+      clearTimeout(rotateTimer);
+      rotateTimer = null;
+    }
+    if (channel) {
+      realtimeClient.removeChannel(channel);
+      channel = null;
+    }
+  };
 
   const stream = new ReadableStream({
     start(controller) {
@@ -54,42 +146,129 @@ export async function GET(request: NextRequest) {
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         } catch {
-          closed = true;
+          cleanup();
         }
       };
 
+      const channelName =
+        userRole === 'DRIVER' && resolvedDriverId
+          ? `sse-driver-rides-${resolvedDriverId}`
+          : `sse-rides-${userId}`;
+
+      const pgFilter =
+        userRole === 'DRIVER' && resolvedDriverId
+          ? {
+              event: '*' as const,
+              schema: 'public',
+              table: 'rides',
+              filter: `driver_id=eq.${resolvedDriverId}`,
+            }
+          : { event: '*' as const, schema: 'public', table: 'rides' };
+
       channel = realtimeClient
-        .channel(`sse-rides-${auth.ctx.userId}`)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'rides' },
-          (payload) => {
+        .channel(channelName)
+        .on('postgres_changes', pgFilter, (payload) => {
+          if (userRole === 'DRIVER' && resolvedDriverId) {
+            const newRec = payload.new as Record<string, unknown> | null | undefined;
+            if (newRec && 'driver_id' in newRec && newRec.driver_id !== resolvedDriverId) {
+              return;
+            }
             send({
               type: 'postgres_changes',
               eventType: payload.eventType,
-              new: payload.new,
-              old: payload.old,
+              new: sanitizeDriverRideRecord(newRec),
+              old: payload.old && typeof payload.old === 'object' ? { id: (payload.old as Record<string, unknown>).id } : null,
             });
+            return;
           }
-        )
+
+          send({
+            type: 'postgres_changes',
+            eventType: payload.eventType,
+            new: payload.new,
+            old: payload.old,
+          });
+        })
         .subscribe((status) => {
           send({ type: 'status', status });
+          if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            cleanup();
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed
+            }
+          }
         });
 
-      heartbeat = setInterval(() => {
+      // Preventive rotation at 240s (< 300s Vercel Hobby maxDuration, prevents stale local WS)
+      rotateTimer = setTimeout(() => {
+        if (closed) return;
+        send({ type: 'status', status: 'ROTATE' });
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed
+        }
+      }, 240000);
+
+      heartbeat = setInterval(async () => {
+        if (closed) return;
+
+        // Check JWT expiration on every heartbeat (25s)
+        if (jwtExpSeconds !== null && Math.floor(Date.now() / 1000) >= jwtExpSeconds) {
+          send({ type: 'status', status: 'SESSION_REVOKED' });
+          cleanup();
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed
+          }
+          return;
+        }
+
+        // Revalidate profile active status & token_valid_after every 4 heartbeats (~100s)
+        heartbeatCount += 1;
+        if (heartbeatCount % 4 === 0) {
+          try {
+            const { data: profile } = await auth.supabaseAdmin
+              .from('profiles')
+              .select('is_active, role, token_valid_after')
+              .eq('id', userId)
+              .maybeSingle();
+
+            if (
+              !profile ||
+              profile.is_active === false ||
+              profile.role !== userRole ||
+              isTokenIssuedBeforeCutoff(jwtIatSeconds, profile.token_valid_after)
+            ) {
+              send({ type: 'status', status: 'SESSION_REVOKED' });
+              cleanup();
+              try {
+                controller.close();
+              } catch {
+                // Stream already closed
+              }
+              return;
+            }
+          } catch {
+            // Transient DB check failure does not drop active stream; next check will retry
+          }
+        }
+
         if (!closed) {
           try {
             controller.enqueue(encoder.encode(': keepalive\n\n'));
           } catch {
-            closed = true;
+            cleanup();
           }
         }
       }, 25000);
 
       request.signal.addEventListener('abort', () => {
-        closed = true;
-        if (heartbeat) clearInterval(heartbeat);
-        if (channel) realtimeClient.removeChannel(channel);
+        cleanup();
         try {
           controller.close();
         } catch {
@@ -98,9 +277,7 @@ export async function GET(request: NextRequest) {
       });
     },
     cancel() {
-      closed = true;
-      if (heartbeat) clearInterval(heartbeat);
-      if (channel) realtimeClient.removeChannel(channel);
+      cleanup();
     },
   });
 

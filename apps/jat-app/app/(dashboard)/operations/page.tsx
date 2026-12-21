@@ -495,121 +495,289 @@ export default function OperationsPage() {
   }, [searchQuery]);
 
   const [isRealtimeSubscribed, setIsRealtimeSubscribed] = useState<boolean>(false);
+  const eventSourceRef = React.useRef<EventSource | null>(null);
+  const loadDataRef = React.useRef(loadData);
+  const inFlightSyncRef = React.useRef<boolean>(false);
+  const lastSyncAtRef = React.useRef<number>(0);
+  const pendingSearchSyncRef = React.useRef<boolean>(false);
+  const needsReconcileOnSubscribeRef = React.useRef<boolean>(false);
+  const reconnectFallbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = React.useRef<number>(0);
 
-  // Adaptive Polling Ticker as fallback for WebSockets (60s when connected, 10s emergency when disconnected)
   useEffect(() => {
-    loadData();
-    const intervalMs = isRealtimeSubscribed ? 60000 : 10000;
-    const pollInterval = setInterval(() => {
-      loadData(true);
-    }, intervalMs);
-    return () => clearInterval(pollInterval);
-  }, [loadData, isRealtimeSubscribed]);
+    loadDataRef.current = loadData;
+  }, [loadData]);
 
-  useEffect(() => {
-    const eventSource = new EventSource('/api/realtime/rides');
-
-    eventSource.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data) as {
-          type?: string;
-          status?: string;
-          eventType?: string;
-          new?: Partial<RideWithDetails> | null;
-          old?: Partial<RideWithDetails> | null;
-        };
-
-        if (payload.type === 'status') {
-          if (payload.status === 'SUBSCRIBED') {
-            setIsRealtimeSubscribed(true);
-            loadSettings();
-            loadData(true);
-          } else if (
-            payload.status === 'CLOSED' ||
-            payload.status === 'CHANNEL_ERROR' ||
-            payload.status === 'TIMED_OUT'
-          ) {
-            setIsRealtimeSubscribed(false);
+  const triggerOperationsReconciliation = useCallback(
+    (isSilent = true, force = false, pendingOnBusy = false) => {
+      const executeSync = (silentMode: boolean) => {
+        inFlightSyncRef.current = true;
+        lastSyncAtRef.current = Date.now();
+        void Promise.resolve(loadDataRef.current(silentMode)).finally(() => {
+          inFlightSyncRef.current = false;
+          lastSyncAtRef.current = Date.now();
+          if (pendingSearchSyncRef.current) {
+            pendingSearchSyncRef.current = false;
+            executeSync(false);
           }
+        });
+      };
+
+      const now = Date.now();
+      if (inFlightSyncRef.current) {
+        if (pendingOnBusy) {
+          pendingSearchSyncRef.current = true;
+        }
+        return;
+      }
+      if (!force && now - lastSyncAtRef.current < 1000) return;
+
+      executeSync(isSilent);
+    },
+    []
+  );
+
+  // Fetch on mount & when searchQuery changes (coordinated with SSE without recreating EventSource)
+  useEffect(() => {
+    triggerOperationsReconciliation(false, true, true);
+  }, [loadData, triggerOperationsReconciliation]);
+
+  // Controlled fallback polling: 0 when tab hidden or when SSE is SUBSCRIBED; 45s fallback only when SSE is down & tab visible
+  useEffect(() => {
+    let active = true;
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+
+    const syncPollingState = () => {
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (isRealtimeSubscribed) {
+        return;
+      }
+      pollInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
           return;
         }
+        triggerOperationsReconciliation(true, true);
+      }, 45000);
+    };
 
-        if (payload.type !== 'postgres_changes') return;
-        const newRide = payload.new ?? null;
-        const oldRide = payload.old ?? null;
+    syncPollingState();
+    document.addEventListener('visibilitychange', syncPollingState);
 
-        setRides((prevRides) => {
-          let updated = [...prevRides];
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', syncPollingState);
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+      }
+    };
+  }, [isRealtimeSubscribed, triggerOperationsReconciliation]);
 
-          if (payload.eventType === 'INSERT' && newRide) {
-            if (!updated.some((r) => r.id === newRide.id)) {
-              const drv = newRide.driver_id
-                ? driversRef.current.find((d) => d.id === newRide.driver_id)
-                : null;
-              updated.unshift({
-                ...newRide,
-                driver: drv || null,
-                customer: null,
-                company: null,
-                _local_updated_at: Date.now(),
-              } as RideWithDetails);
-            }
-          } else if (payload.eventType === 'UPDATE' && newRide) {
-            const index = updated.findIndex((r) => r.id === newRide.id);
-            if (index !== -1) {
-              const existing = updated[index];
-              const updatedDriver = newRide.driver_id
-                ? driversRef.current.find((d) => d.id === newRide.driver_id) || existing.driver
-                : newRide.driver_id === null
-                ? null
-                : existing.driver;
+  // Single SSE connection lifecycle (decoupled from searchQuery; closes on hidden, single reconciliation on visible)
+  useEffect(() => {
+    let mounted = true;
 
-              updated[index] = {
-                ...existing,
-                ...newRide,
-                driver: updatedDriver,
-                customer: existing.customer,
-                company: existing.company,
-                _local_updated_at: Date.now(),
-              } as RideWithDetails;
-            } else {
-              const drv = newRide.driver_id
-                ? driversRef.current.find((d) => d.id === newRide.driver_id)
-                : null;
-              updated.unshift({
-                ...newRide,
-                driver: drv || null,
-                _local_updated_at: Date.now(),
-              } as RideWithDetails);
-            }
-          } else if (payload.eventType === 'DELETE' && oldRide?.id) {
-            updated = updated.filter((r) => r.id !== oldRide.id);
-          }
-
-          return updated;
-        });
-      } catch {
-        // Ignore malformed SSE frames
+    const clearReconnectFallback = () => {
+      if (reconnectFallbackTimerRef.current !== null) {
+        clearTimeout(reconnectFallbackTimerRef.current);
+        reconnectFallbackTimerRef.current = null;
       }
     };
 
-    eventSource.onerror = () => {
-      setIsRealtimeSubscribed(false);
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+
+    const closeSse = () => {
+      clearReconnectFallback();
+      clearReconnectTimer();
+      if (eventSourceRef.current !== null) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      needsReconcileOnSubscribeRef.current = true;
+      if (mounted) {
+        setIsRealtimeSubscribed(false);
+      }
+    };
+
+    const openSse = (reconcileOnOpen = false) => {
+      if (!mounted) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (eventSourceRef.current !== null) {
+        return;
+      }
+
+      clearReconnectTimer();
+      const eventSource = new EventSource('/api/realtime/rides');
+      eventSourceRef.current = eventSource;
+
+      if (reconcileOnOpen) {
+        needsReconcileOnSubscribeRef.current = true;
+        clearReconnectFallback();
+        reconnectFallbackTimerRef.current = setTimeout(() => {
+          reconnectFallbackTimerRef.current = null;
+          if (mounted && document.visibilityState === 'visible' && needsReconcileOnSubscribeRef.current) {
+            needsReconcileOnSubscribeRef.current = false;
+            triggerOperationsReconciliation(true);
+          }
+        }, 2000);
+      }
+
+      const scheduleReconnect = (immediate = false) => {
+        if (!mounted) return;
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+        if (reconnectTimerRef.current !== null) {
+          return;
+        }
+        const delayMs = immediate
+          ? 250
+          : Math.min(30000, 1000 * Math.pow(2, reconnectAttemptRef.current));
+        if (!immediate) {
+          reconnectAttemptRef.current = Math.min(reconnectAttemptRef.current + 1, 5);
+        }
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          openSse(true);
+        }, delayMs);
+      };
+
+      eventSource.onmessage = (event) => {
+        if (!mounted) return;
+        try {
+          const payload = JSON.parse(event.data) as {
+            type?: string;
+            status?: string;
+            eventType?: string;
+            new?: Partial<RideWithDetails> | null;
+            old?: Partial<RideWithDetails> | null;
+          };
+
+          if (payload.type === 'status') {
+            if (payload.status === 'SUBSCRIBED') {
+              clearReconnectFallback();
+              reconnectAttemptRef.current = 0;
+              setIsRealtimeSubscribed(true);
+              if (needsReconcileOnSubscribeRef.current) {
+                needsReconcileOnSubscribeRef.current = false;
+                triggerOperationsReconciliation(true);
+              }
+            } else if (payload.status === 'SESSION_REVOKED') {
+              closeSse();
+            } else if (payload.status === 'ROTATE') {
+              closeSse();
+              scheduleReconnect(true);
+            } else if (
+              payload.status === 'CLOSED' ||
+              payload.status === 'CHANNEL_ERROR' ||
+              payload.status === 'TIMED_OUT'
+            ) {
+              closeSse();
+              scheduleReconnect(false);
+            }
+            return;
+          }
+
+          if (payload.type !== 'postgres_changes') return;
+          const newRide = payload.new ?? null;
+          const oldRide = payload.old ?? null;
+
+          setRides((prevRides) => {
+            let updated = [...prevRides];
+
+            if (payload.eventType === 'INSERT' && newRide) {
+              if (!updated.some((r) => r.id === newRide.id)) {
+                const drv = newRide.driver_id
+                  ? driversRef.current.find((d) => d.id === newRide.driver_id)
+                  : null;
+                updated.unshift({
+                  ...newRide,
+                  driver: drv || null,
+                  customer: null,
+                  company: null,
+                  _local_updated_at: Date.now(),
+                } as RideWithDetails);
+              }
+            } else if (payload.eventType === 'UPDATE' && newRide) {
+              const index = updated.findIndex((r) => r.id === newRide.id);
+              if (index !== -1) {
+                const existing = updated[index];
+                const updatedDriver = newRide.driver_id
+                  ? driversRef.current.find((d) => d.id === newRide.driver_id) || existing.driver
+                  : newRide.driver_id === null
+                  ? null
+                  : existing.driver;
+
+                updated[index] = {
+                  ...existing,
+                  ...newRide,
+                  driver: updatedDriver,
+                  customer: existing.customer,
+                  company: existing.company,
+                  _local_updated_at: Date.now(),
+                } as RideWithDetails;
+              } else {
+                const drv = newRide.driver_id
+                  ? driversRef.current.find((d) => d.id === newRide.driver_id)
+                  : null;
+                updated.unshift({
+                  ...newRide,
+                  driver: drv || null,
+                  _local_updated_at: Date.now(),
+                } as RideWithDetails);
+              }
+            } else if (payload.eventType === 'DELETE' && oldRide?.id) {
+              updated = updated.filter((r) => r.id !== oldRide.id);
+            }
+
+            return updated;
+          });
+        } catch {
+          // Ignore malformed SSE frames
+        }
+      };
+
+      eventSource.onerror = () => {
+        closeSse();
+        scheduleReconnect(false);
+      };
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        loadSettings();
-        loadData(true);
+      if (document.visibilityState === 'hidden') {
+        closeSse();
+      } else if (document.visibilityState === 'visible') {
+        if (eventSourceRef.current === null) {
+          openSse(true);
+        } else {
+          triggerOperationsReconciliation(true);
+        }
       }
     };
+
+    openSse(false);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      mounted = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      eventSource.close();
+      closeSse();
     };
-  }, [loadData, loadSettings]);
+  }, [triggerOperationsReconciliation]);
 
   // 2. Drag & Drop Handler for Kanban Columns
   const handleDrop = async (e: React.DragEvent, targetColumnId: string) => {

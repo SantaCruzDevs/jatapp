@@ -129,7 +129,7 @@ export default function DriverPage() {
               full_name,
               phone
             ),
-            company:companies (
+            company:companies!rides_company_id_fkey (
               id,
               business_name
             )
@@ -290,75 +290,230 @@ export default function DriverPage() {
     }
   }, [driver, handleRealtimePayload]);
 
-  // Adaptive Polling Ticker as fallback for WebSockets (60s when connected, 10s emergency when disconnected)
+  const eventSourceRef = React.useRef<EventSource | null>(null);
+  const loadDriverDataRef = React.useRef(loadDriverData);
+  const handleRealtimePayloadRef = React.useRef(handleRealtimePayload);
+  const inFlightSyncRef = React.useRef<boolean>(false);
+  const lastSyncAtRef = React.useRef<number>(0);
+  const hasInitialLoadedRef = React.useRef<boolean>(false);
+  const needsReconcileOnSubscribeRef = React.useRef<boolean>(false);
+  const reconnectFallbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    loadDriverDataRef.current = loadDriverData;
+    handleRealtimePayloadRef.current = handleRealtimePayload;
+  }, [loadDriverData, handleRealtimePayload]);
+
+  const triggerReconciliation = useCallback((isSilent = true, force = false) => {
+    const now = Date.now();
+    if (inFlightSyncRef.current) return;
+    if (!force && now - lastSyncAtRef.current < 1000) return;
+
+    inFlightSyncRef.current = true;
+    lastSyncAtRef.current = now;
+    void Promise.resolve(loadDriverDataRef.current(isSilent)).finally(() => {
+      inFlightSyncRef.current = false;
+      lastSyncAtRef.current = Date.now();
+    });
+  }, []);
+
+  // Controlled polling: 0 when hidden or when subscribed with 0 active rides;
+  // 45s residual reconciliation ONLY when subscribed with active rides & tab visible (reassignment safety)
+  // or 45s fallback when SSE is disconnected & tab visible.
   useEffect(() => {
     let active = true;
-    queueMicrotask(() => {
-      if (active) void loadDriverData();
-    });
-    const intervalMs = isRealtimeSubscribed ? 60000 : 10000;
-    const pollInterval = setInterval(() => {
-      loadDriverData(true);
-    }, intervalMs);
+    if (!hasInitialLoadedRef.current) {
+      hasInitialLoadedRef.current = true;
+      needsReconcileOnSubscribeRef.current = false;
+      queueMicrotask(() => {
+        if (active) triggerReconciliation(false, true);
+      });
+    }
+
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+    const needsResidualPolling = !isRealtimeSubscribed || assignedRidesQueue.length > 0;
+
+    const syncPollingState = () => {
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (!needsResidualPolling) {
+        return;
+      }
+      pollInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+        triggerReconciliation(true, true);
+      }, 45000);
+    };
+
+    syncPollingState();
+    document.addEventListener('visibilitychange', syncPollingState);
+
     return () => {
       active = false;
-      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', syncPollingState);
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+      }
     };
-  }, [loadDriverData, isRealtimeSubscribed]);
+  }, [assignedRidesQueue.length, isRealtimeSubscribed, triggerReconciliation]);
 
-  // Standalone Realtime subscription & reconnection handler
+  // Authorized BFF SSE subscription & visibility lifecycle (zero /api/supabase WebSocket attempts)
   useEffect(() => {
-    const supabase = createClient();
-    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let mounted = true;
 
-    // 1. Initial auth token set
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
+    const clearReconnectFallback = () => {
+      if (reconnectFallbackTimerRef.current !== null) {
+        clearTimeout(reconnectFallbackTimerRef.current);
+        reconnectFallbackTimerRef.current = null;
       }
-    });
+    };
 
-    // 2. Instantiate channel and attach event listeners ONCE before subscribe()
-    channel = supabase
-      .channel('realtime-driver-operational-panel')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'rides' },
-        (payload) => {
-          handleRealtimePayload(payload, driverRef.current);
-        }
-      );
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
 
-    channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        setIsRealtimeSubscribed(true);
-        loadDriverData(true);
-      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+    const closeSse = () => {
+      clearReconnectFallback();
+      clearReconnectTimer();
+      if (eventSourceRef.current !== null) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      needsReconcileOnSubscribeRef.current = true;
+      if (mounted) {
         setIsRealtimeSubscribed(false);
-        console.warn('[Realtime Driver] Channel subscription issue:', status);
       }
-    });
+    };
 
-    // 3. Dynamic token updates on auth state changes without recreating channel callbacks
-    const { data: { subscription: authSubscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
+    const openSse = (reconcileOnOpen = false) => {
+      if (!mounted) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
       }
-    });
+      if (eventSourceRef.current !== null) {
+        return;
+      }
+
+      clearReconnectTimer();
+      const es = new EventSource('/api/realtime/rides');
+      eventSourceRef.current = es;
+
+      if (reconcileOnOpen) {
+        needsReconcileOnSubscribeRef.current = true;
+        clearReconnectFallback();
+        reconnectFallbackTimerRef.current = setTimeout(() => {
+          reconnectFallbackTimerRef.current = null;
+          if (mounted && document.visibilityState === 'visible' && needsReconcileOnSubscribeRef.current) {
+            needsReconcileOnSubscribeRef.current = false;
+            triggerReconciliation(true);
+          }
+        }, 2000);
+      }
+
+      const scheduleReconnect = (immediate = false) => {
+        if (!mounted) return;
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+        if (reconnectTimerRef.current !== null) {
+          return;
+        }
+        const delayMs = immediate
+          ? 250
+          : Math.min(30000, 1000 * Math.pow(2, reconnectAttemptRef.current));
+        if (!immediate) {
+          reconnectAttemptRef.current = Math.min(reconnectAttemptRef.current + 1, 5);
+        }
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          openSse(true);
+        }, delayMs);
+      };
+
+      es.onmessage = (event) => {
+        if (!mounted) return;
+        try {
+          const payload = JSON.parse(event.data) as {
+            type?: string;
+            status?: string;
+            eventType?: string;
+            new?: Partial<RideWithDetails> | null;
+            old?: Partial<RideWithDetails> | null;
+          };
+
+          if (payload.type === 'status') {
+            if (payload.status === 'SUBSCRIBED') {
+              clearReconnectFallback();
+              reconnectAttemptRef.current = 0;
+              setIsRealtimeSubscribed(true);
+              if (needsReconcileOnSubscribeRef.current) {
+                needsReconcileOnSubscribeRef.current = false;
+                triggerReconciliation(true);
+              }
+            } else if (payload.status === 'SESSION_REVOKED') {
+              closeSse();
+            } else if (payload.status === 'ROTATE') {
+              closeSse();
+              scheduleReconnect(true);
+            } else if (
+              payload.status === 'CLOSED' ||
+              payload.status === 'CHANNEL_ERROR' ||
+              payload.status === 'TIMED_OUT'
+            ) {
+              closeSse();
+              scheduleReconnect(false);
+            }
+            return;
+          }
+
+          if (payload.type === 'postgres_changes') {
+            handleRealtimePayloadRef.current(payload, driverRef.current);
+          }
+        } catch {
+          // Ignore malformed SSE frames
+        }
+      };
+
+      es.onerror = () => {
+        closeSse();
+        scheduleReconnect(false);
+      };
+    };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        loadDriverData(true);
+      if (document.visibilityState === 'hidden') {
+        closeSse();
+      } else if (document.visibilityState === 'visible') {
+        if (eventSourceRef.current === null) {
+          openSse(true);
+        } else {
+          triggerReconciliation(true);
+        }
       }
     };
+
+    openSse(false);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      mounted = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      authSubscription.unsubscribe();
-      if (channel) supabase.removeChannel(channel);
+      closeSse();
     };
-  }, [handleRealtimePayload, loadDriverData]);
+  }, [triggerReconciliation]);
 
   // Request Surcharge
   const handleRequestSurcharge = async (e: React.FormEvent, rideId: string) => {
