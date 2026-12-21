@@ -598,13 +598,26 @@ export async function getDriverCashSummary(
   }
 
   const rides = (ridesData || []) as Ride[];
-  const { data: corporateTickets } = await supabase.from('corporate_tickets').select('ride_id, status');
+  const ticketRideIds = rides
+    .filter((r) => r.payment_method === 'Ticket')
+    .map((r) => r.id);
 
   const settledRideIds = new Set<string>();
-  if (corporateTickets) {
-    corporateTickets.forEach((ct) => {
-      if (ct.status === 'settled') settledRideIds.add(ct.ride_id);
-    });
+  if (ticketRideIds.length > 0) {
+    const chunkSize = 200;
+    for (let i = 0; i < ticketRideIds.length; i += chunkSize) {
+      const chunk = ticketRideIds.slice(i, i + chunkSize);
+      const { data: corporateTickets } = await supabase
+        .from('corporate_tickets')
+        .select('ride_id, status')
+        .in('ride_id', chunk);
+
+      if (corporateTickets) {
+        corporateTickets.forEach((ct) => {
+          if (ct.status === 'settled') settledRideIds.add(ct.ride_id);
+        });
+      }
+    }
   }
 
   let gross = 0;

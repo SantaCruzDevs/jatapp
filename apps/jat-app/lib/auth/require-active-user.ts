@@ -3,12 +3,26 @@ import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createValidatedAdminClient } from '@/lib/supabase/env-guard';
 import { UserRole } from '@/types/database.types';
 
+export interface ActiveProfileDetails {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  role: UserRole;
+  avatar_url: string | null;
+  is_active: boolean;
+  must_change_password: boolean;
+  token_valid_after: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ActiveSessionContext {
   userId: string;
   role: UserRole;
   isActive: boolean;
   accessToken: string | null;
   transport: 'bearer' | 'cookie';
+  profile?: ActiveProfileDetails;
 }
 
 const VALID_ROLES: ReadonlySet<string> = new Set([
@@ -51,7 +65,8 @@ export function isTokenIssuedBeforeCutoff(
  */
 export async function requireActiveApiUser(
   context: string,
-  req?: Request
+  req?: Request,
+  options?: { includeFullProfile?: boolean }
 ): Promise<
   | { ok: true; ctx: ActiveSessionContext; supabaseAdmin: ReturnType<typeof createValidatedAdminClient> }
   | { ok: false; response: NextResponse }
@@ -115,9 +130,13 @@ export async function requireActiveApiUser(
     accessToken = session?.access_token ?? null;
   }
 
+  const profileSelect = options?.includeFullProfile
+    ? 'id, full_name, phone, role, avatar_url, is_active, must_change_password, token_valid_after, created_at, updated_at'
+    : 'role, is_active, token_valid_after';
+
   const { data: profile, error: profErr } = await supabaseAdmin
     .from('profiles')
-    .select('role, is_active, token_valid_after')
+    .select(profileSelect)
     .eq('id', userId)
     .single();
 
@@ -137,14 +156,20 @@ export async function requireActiveApiUser(
     };
   }
 
-  if (!profile || !profile.role || !VALID_ROLES.has(profile.role)) {
+  const typedProfile = profile as unknown as Partial<ActiveProfileDetails> & {
+    role: string | null;
+    is_active: boolean | null;
+    token_valid_after: string | null;
+  };
+
+  if (!typedProfile || !typedProfile.role || !VALID_ROLES.has(typedProfile.role)) {
     return {
       ok: false,
       response: NextResponse.json({ error: 'Perfil o rol de usuario inválido.' }, { status: 403 }),
     };
   }
 
-  if (profile.is_active === false) {
+  if (typedProfile.is_active === false) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -155,7 +180,7 @@ export async function requireActiveApiUser(
   }
 
   const iat = decodeJwtIatSeconds(accessToken);
-  if (isTokenIssuedBeforeCutoff(iat, profile.token_valid_after)) {
+  if (isTokenIssuedBeforeCutoff(iat, typedProfile.token_valid_after)) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -169,10 +194,11 @@ export async function requireActiveApiUser(
     ok: true,
     ctx: {
       userId,
-      role: profile.role as UserRole,
+      role: typedProfile.role as UserRole,
       isActive: true,
       accessToken,
       transport,
+      ...(options?.includeFullProfile ? { profile: typedProfile as ActiveProfileDetails } : {}),
     },
     supabaseAdmin,
   };

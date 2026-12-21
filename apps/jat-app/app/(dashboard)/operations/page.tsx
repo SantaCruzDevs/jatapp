@@ -52,6 +52,8 @@ import {
   Sparkles
 } from 'lucide-react';
 
+let latestOperationsRidesSeq = 0;
+
 export default function OperationsPage() {
   const [rides, setRides] = useState<RideWithDetails[]>([]);
   const [drivers, setDrivers] = useState<DriverWithProfile[]>([]);
@@ -59,6 +61,7 @@ export default function OperationsPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -367,87 +370,114 @@ export default function OperationsPage() {
     driversRef.current = drivers;
   }, [drivers]);
 
-  // Fetch all initial data
-  const loadData = useCallback(async (isSilent = false) => {
+  // Debounce searchQuery (350 ms) to avoid triggering queries on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Bootstrap catalogs, permissions and dispatch settings (mount, reconnect, visibility recovery)
+  const loadBootstrapData = useCallback(async () => {
+    let fetchedDrivers: DriverWithProfile[] = [];
+    let fetchedCompanies: Company[] = [];
+
+    try {
+      const [driversRes, compData, currentProfile, activeSettings] = await Promise.all([
+        getDrivers(),
+        getCompanies(),
+        getCurrentUserProfileClient(),
+        getDispatchSettings(),
+      ]);
+
+      if (driversRes?.data) {
+        fetchedDrivers = driversRes.data;
+        setCachedDrivers(
+          fetchedDrivers.map((d) => ({
+            id: d.id,
+            movil_number: d.movil_number,
+            full_name: d.profile?.full_name || `Móvil #${d.movil_number}`,
+            phone: d.profile?.phone || null,
+            vehicle_plate: d.vehicle_plate,
+            vehicle_type: d.vehicle_type,
+            status: d.status,
+          }))
+        );
+      }
+      if (compData) fetchedCompanies = compData;
+      if (activeSettings) setSettings(activeSettings);
+
+      if (currentProfile?.id) {
+        if (currentProfile.role) setCurrentUserRole(currentProfile.role);
+
+        try {
+          const perms = await getUserPermissions(currentProfile.id);
+          const canCancel = perms.some((p) => p.permission_key === 'tickets.cancel');
+          setHasCancelPermission(canCancel);
+          const canReassign = perms.some((p) => p.permission_key === 'rides.reassign');
+          setHasReassignPermission(canReassign);
+        } catch (permErr) {
+          console.warn('Error fetching permissions:', permErr);
+        }
+      }
+    } catch (networkErr) {
+      console.warn('Network unavailable during loadBootstrapData, falling back to IndexedDB local cache:', networkErr);
+    }
+
+    if (fetchedDrivers.length === 0) {
+      const cachedDrv = await getCachedDrivers();
+      if (cachedDrv.length > 0) {
+        fetchedDrivers = cachedDrv.map((d) => ({
+          id: d.id,
+          profile_id: d.id,
+          movil_number: d.movil_number,
+          vehicle_type: d.vehicle_type,
+          vehicle_plate: d.vehicle_plate,
+          zone: 'Santa Cruz',
+          rating: 5.0,
+          status: d.status as any,
+          is_active: true,
+          is_available: d.status === 'available',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          profile: { full_name: d.full_name, phone: d.phone, avatar_url: null },
+        })) as unknown as DriverWithProfile[];
+      }
+    }
+
+    setDrivers(fetchedDrivers);
+    if (fetchedCompanies.length > 0) {
+      setCompanies(fetchedCompanies);
+    }
+  }, []);
+
+  // Fetch rides only (for debounced search and lightweight rides updates)
+  const loadRidesData = useCallback(async (isSilent = false, searchOverride?: string) => {
+    const seq = ++latestOperationsRidesSeq;
+    const effectiveSearch = searchOverride !== undefined ? searchOverride : debouncedSearchQuery;
+
     if (!isSilent) setLoading(true);
     else setRefreshing(true);
 
     try {
-      const supabase = createClient();
       let fetchedRides: RideWithDetails[] = [];
-      let fetchedDrivers: DriverWithProfile[] = [];
-      let fetchedCompanies: Company[] = [];
-
       try {
-        const [ridesRes, driversRes, compData, currentProfile, activeSettings] = await Promise.all([
-          getRides({ search: searchQuery }),
-          getDrivers(),
-          getCompanies(),
-          getCurrentUserProfileClient(),
-          getDispatchSettings(),
-        ]);
-
+        const ridesRes = await getRides({ search: effectiveSearch });
+        if (seq !== latestOperationsRidesSeq) return;
         if (ridesRes?.data) fetchedRides = ridesRes.data;
-        if (driversRes?.data) {
-          fetchedDrivers = driversRes.data;
-          setCachedDrivers(
-            fetchedDrivers.map((d) => ({
-              id: d.id,
-              movil_number: d.movil_number,
-              full_name: d.profile?.full_name || `Móvil #${d.movil_number}`,
-              phone: d.profile?.phone || null,
-              vehicle_plate: d.vehicle_plate,
-              vehicle_type: d.vehicle_type,
-              status: d.status,
-            }))
-          );
-        }
-        if (compData) fetchedCompanies = compData;
-        if (activeSettings) setSettings(activeSettings);
-
-        if (currentProfile?.id) {
-          if (currentProfile.role) setCurrentUserRole(currentProfile.role);
-
-          try {
-            const perms = await getUserPermissions(currentProfile.id);
-            const canCancel = perms.some((p) => p.permission_key === 'tickets.cancel');
-            setHasCancelPermission(canCancel);
-            const canReassign = perms.some((p) => p.permission_key === 'rides.reassign');
-            setHasReassignPermission(canReassign);
-          } catch (permErr) {
-            console.warn('Error fetching permissions:', permErr);
-          }
-        }
       } catch (networkErr) {
-        console.warn('Network unavailable during loadData, falling back to IndexedDB local cache:', networkErr);
+        console.warn('Network unavailable during loadRidesData, falling back to IndexedDB offline rides:', networkErr);
       }
 
-      // Load cached drivers if network failed
-      if (fetchedDrivers.length === 0) {
-        const cachedDrv = await getCachedDrivers();
-        if (cachedDrv.length > 0) {
-          fetchedDrivers = cachedDrv.map((d) => ({
-            id: d.id,
-            profile_id: d.id,
-            movil_number: d.movil_number,
-            vehicle_type: d.vehicle_type,
-            vehicle_plate: d.vehicle_plate,
-            zone: 'Santa Cruz',
-            rating: 5.0,
-            status: d.status as any,
-            is_active: true,
-            is_available: d.status === 'available',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            profile: { full_name: d.full_name, phone: d.phone, avatar_url: null },
-          })) as unknown as DriverWithProfile[];
-        }
-      }
+      if (seq !== latestOperationsRidesSeq) return;
 
       // Merge offline rides from IndexedDB
       const offRides = await getOfflineRides();
+      if (seq !== latestOperationsRidesSeq) return;
+
       const mappedOffline: RideWithDetails[] = offRides.map((o) => {
-        const drv = fetchedDrivers.find((d) => d.id === o.driver_id);
+        const drv = drivers.find((d) => d.id === o.driver_id);
         return {
           id: o.offline_id,
           ride_code: o.ride_code,
@@ -483,20 +513,28 @@ export default function OperationsPage() {
       });
 
       setRides(combinedRides);
-      setDrivers(fetchedDrivers);
-      setCompanies(fetchedCompanies);
     } catch (err: unknown) {
+      if (seq !== latestOperationsRidesSeq) return;
       const error = err as Error;
       setErrorMsg(error.message || 'Error al cargar datos del Centro de Operaciones');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === latestOperationsRidesSeq) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [searchQuery]);
+  }, [drivers, debouncedSearchQuery]);
+
+  // Full load (bootstrap + rides) for initial mount, SSE recovery and action handlers
+  const loadData = useCallback(async (isSilent = false) => {
+    await Promise.all([loadBootstrapData(), loadRidesData(isSilent)]);
+  }, [loadBootstrapData, loadRidesData]);
 
   const [isRealtimeSubscribed, setIsRealtimeSubscribed] = useState<boolean>(false);
   const eventSourceRef = React.useRef<EventSource | null>(null);
   const loadDataRef = React.useRef(loadData);
+  const loadRidesDataRef = React.useRef(loadRidesData);
+  const hasInitialBootstrappedRef = React.useRef<boolean>(false);
   const inFlightSyncRef = React.useRef<boolean>(false);
   const lastSyncAtRef = React.useRef<number>(0);
   const pendingSearchSyncRef = React.useRef<boolean>(false);
@@ -507,19 +545,23 @@ export default function OperationsPage() {
 
   useEffect(() => {
     loadDataRef.current = loadData;
-  }, [loadData]);
+    loadRidesDataRef.current = loadRidesData;
+  }, [loadData, loadRidesData]);
 
   const triggerOperationsReconciliation = useCallback(
-    (isSilent = true, force = false, pendingOnBusy = false) => {
-      const executeSync = (silentMode: boolean) => {
+    (isSilent = true, force = false, pendingOnBusy = false, ridesOnly = false) => {
+      const executeSync = (silentMode: boolean, onlyRides: boolean) => {
         inFlightSyncRef.current = true;
         lastSyncAtRef.current = Date.now();
-        void Promise.resolve(loadDataRef.current(silentMode)).finally(() => {
+        const runner = onlyRides
+          ? loadRidesDataRef.current(silentMode)
+          : loadDataRef.current(silentMode);
+        void Promise.resolve(runner).finally(() => {
           inFlightSyncRef.current = false;
           lastSyncAtRef.current = Date.now();
           if (pendingSearchSyncRef.current) {
             pendingSearchSyncRef.current = false;
-            executeSync(false);
+            executeSync(false, true);
           }
         });
       };
@@ -533,15 +575,20 @@ export default function OperationsPage() {
       }
       if (!force && now - lastSyncAtRef.current < 1000) return;
 
-      executeSync(isSilent);
+      executeSync(isSilent, ridesOnly);
     },
     []
   );
 
-  // Fetch on mount & when searchQuery changes (coordinated with SSE without recreating EventSource)
+  // Full load on mount; rides-only load when debouncedSearchQuery changes
   useEffect(() => {
-    triggerOperationsReconciliation(false, true, true);
-  }, [loadData, triggerOperationsReconciliation]);
+    if (!hasInitialBootstrappedRef.current) {
+      hasInitialBootstrappedRef.current = true;
+      triggerOperationsReconciliation(false, true, false, false);
+      return;
+    }
+    triggerOperationsReconciliation(false, true, true, true);
+  }, [debouncedSearchQuery, triggerOperationsReconciliation]);
 
   // Controlled fallback polling: 0 when tab hidden or when SSE is SUBSCRIBED; 45s fallback only when SSE is down & tab visible
   useEffect(() => {
