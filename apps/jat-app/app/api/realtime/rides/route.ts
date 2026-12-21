@@ -118,13 +118,18 @@ export async function GET(request: NextRequest) {
 
   const encoder = new TextEncoder();
   let closed = false;
+  let cleaningUp = false;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let rotateTimer: ReturnType<typeof setTimeout> | null = null;
   let channel: ReturnType<typeof realtimeClient.channel> | null = null;
+  let abortHandler: (() => void) | null = null;
   let heartbeatCount = 0;
 
   const cleanup = () => {
+    if (cleaningUp) return;
+    cleaningUp = true;
     closed = true;
+
     if (heartbeat) {
       clearInterval(heartbeat);
       heartbeat = null;
@@ -133,9 +138,27 @@ export async function GET(request: NextRequest) {
       clearTimeout(rotateTimer);
       rotateTimer = null;
     }
-    if (channel) {
-      realtimeClient.removeChannel(channel);
-      channel = null;
+    if (abortHandler) {
+      request.signal.removeEventListener('abort', abortHandler);
+      abortHandler = null;
+    }
+
+    const activeChannel = channel;
+    channel = null;
+    if (activeChannel) {
+      try {
+        void Promise.resolve(realtimeClient.removeChannel(activeChannel)).catch(() => {
+          // Ignore async removeChannel errors on teardown
+        });
+      } catch {
+        // Ignore synchronous removeChannel errors on teardown
+      }
+    }
+
+    try {
+      realtimeClient.realtime.disconnect();
+    } catch {
+      // Ignore realtime socket disconnect errors on teardown
     }
   };
 
@@ -190,6 +213,7 @@ export async function GET(request: NextRequest) {
           });
         })
         .subscribe((status) => {
+          if (closed || cleaningUp) return;
           send({ type: 'status', status });
           if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
             cleanup();
@@ -267,14 +291,15 @@ export async function GET(request: NextRequest) {
         }
       }, 25000);
 
-      request.signal.addEventListener('abort', () => {
+      abortHandler = () => {
         cleanup();
         try {
           controller.close();
         } catch {
           // Stream already closed
         }
-      });
+      };
+      request.signal.addEventListener('abort', abortHandler, { once: true });
     },
     cancel() {
       cleanup();
