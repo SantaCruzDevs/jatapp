@@ -69,6 +69,16 @@ class FakeAuthGateway implements AuthGateway {
   }
 
   @override
+  Future<DriverSession> reauthenticateAfterPasswordChange({
+    required String newPassword,
+  }) async {
+    if (nextSignInError != null) {
+      throw nextSignInError!;
+    }
+    return nextRestoreResult ?? nextSignInResult!;
+  }
+
+  @override
   Future<void> signOut() async {
     signOutCalls += 1;
   }
@@ -93,6 +103,13 @@ class FakeBffAuthService implements BffAuthService {
     lastNewPassword = newPassword;
     if (nextError != null) throw nextError!;
   }
+
+  @override
+  Future<bool> logoutGlobal({
+    required String accessToken,
+    required String logoutId,
+  }) async =>
+      true;
 }
 
 String _makeJwtWithIat(int iat) {

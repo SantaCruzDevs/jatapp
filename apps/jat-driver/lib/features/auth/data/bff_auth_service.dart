@@ -11,6 +11,11 @@ abstract interface class BffAuthService {
     required String currentPassword,
     required String newPassword,
   });
+
+  Future<bool> logoutGlobal({
+    required String accessToken,
+    required String logoutId,
+  });
 }
 
 class HttpBffAuthService implements BffAuthService {
@@ -117,5 +122,33 @@ class HttpBffAuthService implements BffAuthService {
     final fullMessage =
         details.isNotEmpty ? '$baseMsg\n• ${details.join('\n• ')}' : baseMsg;
     throw NetworkOrServerException(fullMessage);
+  }
+
+  @override
+  Future<bool> logoutGlobal({
+    required String accessToken,
+    required String logoutId,
+  }) async {
+    if (env.bffBaseUrl.isEmpty) {
+      return false;
+    }
+
+    try {
+      final uri = Uri.parse('${env.bffBaseUrl}/api/auth/logout');
+      final res = await _http
+          .post(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $accessToken',
+            },
+            body: jsonEncode({'logoutId': logoutId}),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
   }
 }

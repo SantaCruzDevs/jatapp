@@ -6,12 +6,17 @@ import '../../../core/config/env_config.dart';
 import '../../../core/errors/app_exception.dart';
 import '../../../core/errors/error_mapper.dart';
 import '../../../core/storage/secure_session_storage.dart';
+import '../../notifications/application/notification_controller.dart';
 import '../data/bff_auth_service.dart';
 import '../domain/auth_gateway.dart';
 import '../domain/driver_session.dart';
 
 final envConfigProvider = Provider<EnvConfig>((ref) {
   throw UnimplementedError('envConfigProvider must be overridden at bootstrap');
+});
+
+final secureKeyStoreProvider = Provider<SecureKeyValueStore>((ref) {
+  return FlutterSecureKeyValueStore();
 });
 
 final secureStorageProvider = Provider<SecureSessionStorage>((ref) {
@@ -32,6 +37,7 @@ final authControllerProvider =
 
 class AuthController extends Notifier<AuthState> {
   StreamSubscription<AuthSessionEvent>? _subscription;
+  bool _isSigningOut = false;
 
   AuthGateway get _gateway => ref.read(authGatewayProvider);
   BffAuthService get _bffAuth => ref.read(bffAuthServiceProvider);
@@ -68,9 +74,16 @@ class AuthController extends Notifier<AuthState> {
       }
 
       await _storage.saveTokens(session.tokens);
-      state = session.profile.mustChangePassword
-          ? AuthState.mustChangePassword(session)
-          : AuthState.authenticated(session);
+      if (session.profile.mustChangePassword) {
+        state = AuthState.mustChangePassword(session);
+      } else {
+        state = AuthState.authenticated(session);
+        unawaited(
+          ref
+              .read(notificationControllerProvider.notifier)
+              .syncForAuthenticatedSession(session),
+        );
+      }
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -96,9 +109,16 @@ class AuthController extends Notifier<AuthState> {
         password: password,
       );
       await _storage.saveTokens(session.tokens);
-      state = session.profile.mustChangePassword
-          ? AuthState.mustChangePassword(session)
-          : AuthState.authenticated(session);
+      if (session.profile.mustChangePassword) {
+        state = AuthState.mustChangePassword(session);
+      } else {
+        state = AuthState.authenticated(session);
+        unawaited(
+          ref
+              .read(notificationControllerProvider.notifier)
+              .syncForAuthenticatedSession(session),
+        );
+      }
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       await _storage.clearAll();
@@ -106,10 +126,82 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
+  void updateDriverStatus(String newStatus) {
+    final current = state.session;
+    if (state.status != AuthStatus.authenticated || current == null) {
+      return;
+    }
+    final old = current.profile;
+    if (old.driverStatus == newStatus) {
+      return;
+    }
+    final updatedProfile = DriverProfileInfo(
+      profileId: old.profileId,
+      fullName: old.fullName,
+      role: old.role,
+      isActive: old.isActive,
+      mustChangePassword: old.mustChangePassword,
+      driverId: old.driverId,
+      movilNumber: old.movilNumber,
+      driverStatus: newStatus,
+      avatarUrl: old.avatarUrl,
+      tokenValidAfter: old.tokenValidAfter,
+    );
+    state = AuthState.authenticated(
+      DriverSession(tokens: current.tokens, profile: updatedProfile),
+    );
+  }
+
   Future<void> signOut({String? reason}) async {
-    await _gateway.signOut();
-    await _storage.clearAll();
-    state = AuthState.unauthenticated(errorMessage: reason);
+    if (_isSigningOut) return;
+    _isSigningOut = true;
+    final accessToken = state.session?.tokens.accessToken;
+    final logoutId = _generateUuidV4();
+    try {
+      try {
+        await ref
+            .read(notificationControllerProvider.notifier)
+            .deactivateOnSignOut(accessToken: accessToken);
+      } catch (_) {
+        // No bloquear cierre de sesión local si falla desactivación FCM.
+      }
+      if (accessToken != null && accessToken.isNotEmpty) {
+        try {
+          final confirmed = await _bffAuth.logoutGlobal(
+            accessToken: accessToken,
+            logoutId: logoutId,
+          );
+          if (!confirmed) {
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            await _bffAuth.logoutGlobal(
+              accessToken: accessToken,
+              logoutId: logoutId,
+            );
+          }
+        } catch (_) {
+          // Garantizar logout local aun si falla el BFF o no hay red.
+        }
+      }
+      try {
+        await _gateway.signOut();
+      } catch (_) {
+        // Garantizar limpieza local aun si el gateway falla.
+      }
+    } finally {
+      await _storage.clearAll();
+      state = AuthState.unauthenticated(errorMessage: reason);
+      _isSigningOut = false;
+    }
+  }
+
+  static String _generateUuidV4() {
+    final now = DateTime.now().toUtc().microsecondsSinceEpoch;
+    final a = ((now ^ 0x5f3759df) & 0xffffffff).toRadixString(16).padLeft(8, '0');
+    final b = ((now >> 8) & 0xffff).toRadixString(16).padLeft(4, '0');
+    final c = (0x4000 | ((now >> 16) & 0x0fff)).toRadixString(16).padLeft(4, '0');
+    final d = (0x8000 | ((now >> 24) & 0x3fff)).toRadixString(16).padLeft(4, '0');
+    final e = ((now * 2654435761) & 0xffffffffffff).toRadixString(16).padLeft(12, '0');
+    return '$a-$b-$c-$d-$e';
   }
 
   /// Completa el cambio obligatorio de contraseña mediante `/api/auth/force-password-change`
@@ -131,21 +223,6 @@ class AuthController extends Notifier<AuthState> {
         currentPassword: currentPassword,
         newPassword: newPassword,
       );
-
-      final refreshed = await _gateway.restoreSession(
-        refreshToken: currentSession.tokens.refreshToken,
-      );
-
-      if (refreshed == null) {
-        await signOut(reason: 'Su sesión expiró. Inicie sesión nuevamente.');
-        return 'Su sesión expiró.';
-      }
-
-      await _storage.saveTokens(refreshed.tokens);
-      state = refreshed.profile.mustChangePassword
-          ? AuthState.mustChangePassword(refreshed)
-          : AuthState.authenticated(refreshed);
-      return null;
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -156,12 +233,42 @@ class AuthController extends Notifier<AuthState> {
       }
       return mapped.message;
     }
+
+    try {
+      final newSession = await _gateway.reauthenticateAfterPasswordChange(
+        newPassword: newPassword,
+      );
+      await _storage.saveTokens(newSession.tokens);
+      if (newSession.profile.mustChangePassword) {
+        state = AuthState.mustChangePassword(newSession);
+      } else {
+        state = AuthState.authenticated(newSession);
+        unawaited(
+          ref
+              .read(notificationControllerProvider.notifier)
+              .syncForAuthenticatedSession(newSession),
+        );
+      }
+      return null;
+    } catch (_) {
+      const msg =
+          'Contraseña actualizada. Inicie sesión nuevamente con su nueva contraseña.';
+      await signOut(reason: msg);
+      return msg;
+    }
   }
 
   Future<void> _handleSessionEvent(AuthSessionEvent event) async {
     switch (event.type) {
       case AuthSessionEventType.signedOut:
       case AuthSessionEventType.sessionExpired:
+        if (_isSigningOut) return;
+        final accessToken = state.session?.tokens.accessToken;
+        unawaited(
+          ref
+              .read(notificationControllerProvider.notifier)
+              .deactivateOnSignOut(accessToken: accessToken),
+        );
         await _storage.clearAll();
         if (state.status != AuthStatus.unauthenticated) {
           state = const AuthState.unauthenticated(
@@ -197,9 +304,16 @@ class AuthController extends Notifier<AuthState> {
                 ),
                 profile: validated,
               );
-              state = validated.mustChangePassword
-                  ? AuthState.mustChangePassword(updated)
-                  : AuthState.authenticated(updated);
+              if (validated.mustChangePassword) {
+                state = AuthState.mustChangePassword(updated);
+              } else {
+                state = AuthState.authenticated(updated);
+                unawaited(
+                  ref
+                      .read(notificationControllerProvider.notifier)
+                      .syncForAuthenticatedSession(updated),
+                );
+              }
             } catch (e) {
               final mapped = ErrorMapper.map(e);
               await signOut(reason: mapped.message);
