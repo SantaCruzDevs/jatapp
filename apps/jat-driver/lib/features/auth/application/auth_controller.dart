@@ -7,7 +7,10 @@ import '../../../core/errors/app_exception.dart';
 import '../../../core/errors/error_mapper.dart';
 import '../../../core/storage/secure_session_storage.dart';
 import '../../notifications/application/notification_controller.dart';
+import '../../onboarding/application/onboarding_controller.dart';
+import '../../onboarding/data/onboarding_bff_service.dart';
 import '../data/bff_auth_service.dart';
+import '../data/supabase_auth_gateway.dart';
 import '../domain/auth_gateway.dart';
 import '../domain/driver_session.dart';
 
@@ -38,6 +41,8 @@ final authControllerProvider =
 class AuthController extends Notifier<AuthState> {
   StreamSubscription<AuthSessionEvent>? _subscription;
   bool _isSigningOut = false;
+  bool _isManualSignIn = false;
+  bool _isProcessingSignedIn = false;
 
   AuthGateway get _gateway => ref.read(authGatewayProvider);
   BffAuthService get _bffAuth => ref.read(bffAuthServiceProvider);
@@ -84,6 +89,8 @@ class AuthController extends Notifier<AuthState> {
               .syncForAuthenticatedSession(session),
         );
       }
+    } on OnboardingCandidateException catch (e) {
+      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -102,6 +109,7 @@ class AuthController extends Notifier<AuthState> {
     required String email,
     required String password,
   }) async {
+    _isManualSignIn = true;
     state = const AuthState.loading();
     try {
       final session = await _gateway.signInWithPassword(
@@ -119,10 +127,79 @@ class AuthController extends Notifier<AuthState> {
               .syncForAuthenticatedSession(session),
         );
       }
+    } on OnboardingCandidateException catch (e) {
+      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       await _storage.clearAll();
       state = AuthState.unauthenticated(errorMessage: mapped.message);
+    } finally {
+      _isManualSignIn = false;
+    }
+  }
+
+  Future<bool> signInWithGoogle() async {
+    try {
+      final launched = await _gateway.signInWithGoogle();
+      if (!launched) {
+        state = const AuthState.unauthenticated(
+          errorMessage: 'No se pudo iniciar el flujo de Google OAuth.',
+        );
+      }
+      return launched;
+    } catch (e) {
+      final mapped = ErrorMapper.map(e);
+      state = AuthState.unauthenticated(errorMessage: mapped.message);
+      return false;
+    }
+  }
+
+  Future<void> _tryEnterOnboardingOrReject(
+    PersistedAuthTokens tokens, {
+    required String fallbackMessage,
+  }) async {
+    const connectivityMsg =
+        'No se pudo verificar el estado de registro con el servidor. Verifique su conexión e intente nuevamente.';
+    try {
+      final bffUri = Uri.tryParse(ref.read(envConfigProvider).bffBaseUrl.trim());
+      if (bffUri == null || !bffUri.hasScheme || bffUri.host.isEmpty) {
+        state = const AuthState.unauthenticated(
+          errorMessage: 'Configuración de servidor inválida (BFF_BASE_URL).',
+        );
+        return;
+      }
+
+      final st = await ref
+          .read(onboardingBffServiceProvider)
+          .fetchStatus(accessToken: tokens.accessToken);
+      if (st.eligible) {
+        await _storage.saveTokens(tokens);
+        state = AuthState.onboarding(tokens);
+        return;
+      }
+      await _storage.clearAll();
+      await _gateway.signOut();
+      state = AuthState.unauthenticated(errorMessage: fallbackMessage);
+    } on OnboardingBffException catch (e) {
+      if (e.statusCode >= 500) {
+        await _storage.saveTokens(tokens);
+        state = const AuthState.unauthenticated(errorMessage: connectivityMsg);
+        return;
+      }
+      await _storage.clearAll();
+      await _gateway.signOut();
+      state = AuthState.unauthenticated(errorMessage: e.message);
+    } on FormatException {
+      state = const AuthState.unauthenticated(
+        errorMessage: 'Configuración de servidor inválida (BFF_BASE_URL).',
+      );
+    } on ArgumentError {
+      state = const AuthState.unauthenticated(
+        errorMessage: 'Configuración de servidor inválida (BFF_BASE_URL).',
+      );
+    } catch (_) {
+      await _storage.saveTokens(tokens);
+      state = const AuthState.unauthenticated(errorMessage: connectivityMsg);
     }
   }
 
@@ -155,7 +232,8 @@ class AuthController extends Notifier<AuthState> {
   Future<void> signOut({String? reason}) async {
     if (_isSigningOut) return;
     _isSigningOut = true;
-    final accessToken = state.session?.tokens.accessToken;
+    final accessToken =
+        state.session?.tokens.accessToken ?? state.onboardingTokens?.accessToken;
     final logoutId = _generateUuidV4();
     try {
       try {
@@ -223,6 +301,8 @@ class AuthController extends Notifier<AuthState> {
         currentPassword: currentPassword,
         newPassword: newPassword,
       );
+    } on OnboardingCandidateException catch (e) {
+      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -260,10 +340,59 @@ class AuthController extends Notifier<AuthState> {
 
   Future<void> _handleSessionEvent(AuthSessionEvent event) async {
     switch (event.type) {
+      case AuthSessionEventType.signedIn:
+        if (_isManualSignIn || _isSigningOut || _isProcessingSignedIn) return;
+        if (state.status == AuthStatus.authenticated ||
+            state.status == AuthStatus.mustChangePassword ||
+            state.status == AuthStatus.onboarding) {
+          return;
+        }
+        final access = event.accessToken;
+        final refresh = event.refreshToken;
+        final userId = event.userId;
+        if (access == null || refresh == null || userId == null) return;
+        _isProcessingSignedIn = true;
+        state = const AuthState.loading();
+        final tokens = PersistedAuthTokens(
+          accessToken: access,
+          refreshToken: refresh,
+          userId: userId,
+          expiresAtEpochSeconds: event.expiresAtEpochSeconds,
+        );
+        try {
+          final validated = await _gateway.validateSessionForSignIn(
+            tokens: tokens,
+          );
+          final session = DriverSession(tokens: tokens, profile: validated);
+          await _storage.saveTokens(tokens);
+          if (validated.mustChangePassword) {
+            state = AuthState.mustChangePassword(session);
+          } else {
+            state = AuthState.authenticated(session);
+            unawaited(
+              ref
+                  .read(notificationControllerProvider.notifier)
+                  .syncForAuthenticatedSession(session),
+            );
+          }
+        } on OnboardingCandidateException catch (e) {
+          await _tryEnterOnboardingOrReject(
+            e.tokens,
+            fallbackMessage: e.message,
+          );
+        } catch (e) {
+          final mapped = ErrorMapper.map(e);
+          await _storage.clearAll();
+          await _gateway.signOut();
+          state = AuthState.unauthenticated(errorMessage: mapped.message);
+        } finally {
+          _isProcessingSignedIn = false;
+        }
       case AuthSessionEventType.signedOut:
       case AuthSessionEventType.sessionExpired:
         if (_isSigningOut) return;
-        final accessToken = state.session?.tokens.accessToken;
+        final accessToken =
+        state.session?.tokens.accessToken ?? state.onboardingTokens?.accessToken;
         unawaited(
           ref
               .read(notificationControllerProvider.notifier)
@@ -314,7 +443,9 @@ class AuthController extends Notifier<AuthState> {
                       .syncForAuthenticatedSession(updated),
                 );
               }
-            } catch (e) {
+            } on OnboardingCandidateException catch (e) {
+      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
+    } catch (e) {
               final mapped = ErrorMapper.map(e);
               await signOut(reason: mapped.message);
             }

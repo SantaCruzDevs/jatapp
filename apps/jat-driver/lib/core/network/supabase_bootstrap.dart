@@ -15,6 +15,7 @@ class SupabaseBootstrap {
       url: env.supabaseUrl,
       publishableKey: env.supabaseAnonKey,
       authOptions: FlutterAuthClientOptions(
+        authFlowType: AuthFlowType.pkce,
         localStorage: SecureSupabaseLocalStorage(secureStore),
         autoRefreshToken: true,
       ),

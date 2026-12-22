@@ -6,8 +6,24 @@ import '../../../core/storage/secure_session_storage.dart';
 import '../domain/auth_gateway.dart';
 import '../domain/driver_session.dart';
 
+class OnboardingCandidateException implements Exception {
+  const OnboardingCandidateException({
+    required this.tokens,
+    this.message = 'Cuenta elegible para verificación de onboarding.',
+  });
+
+  final PersistedAuthTokens tokens;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class SupabaseAuthGateway implements AuthGateway {
   SupabaseAuthGateway(this._client);
+
+  static const String googleOAuthRedirectUri =
+      'bo.motojat.jatdriver://login-callback';
 
   final sb.SupabaseClient _client;
 
@@ -16,6 +32,13 @@ class SupabaseAuthGateway implements AuthGateway {
     return _client.auth.onAuthStateChange.map((data) {
       final session = data.session;
       return switch (data.event) {
+        sb.AuthChangeEvent.signedIn when session != null => AuthSessionEvent(
+            type: AuthSessionEventType.signedIn,
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken,
+            userId: session.user.id,
+            expiresAtEpochSeconds: session.expiresAt,
+          ),
         sb.AuthChangeEvent.signedOut => const AuthSessionEvent(
             type: AuthSessionEventType.signedOut,
           ),
@@ -57,19 +80,50 @@ class SupabaseAuthGateway implements AuthGateway {
         throw const AuthCredentialsException();
       }
 
-      final profile = await validateActiveDriverAccount(
+      final tokens = PersistedAuthTokens(
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken!,
+        userId: user.id,
+        expiresAtEpochSeconds: session.expiresAt,
+      );
+
+      final profile = await _validateActiveDriverAccountInternal(
         userId: user.id,
         accessToken: session.accessToken,
+        signOutOnMissingProfile: false,
       );
 
       return DriverSession(
-        tokens: PersistedAuthTokens(
-          accessToken: session.accessToken,
-          refreshToken: session.refreshToken!,
-          userId: user.id,
-          expiresAtEpochSeconds: session.expiresAt,
-        ),
+        tokens: tokens,
         profile: profile,
+      );
+    } on AccountInactiveException catch (e) {
+      final session = _client.auth.currentSession;
+      if (session != null && session.refreshToken != null) {
+        throw OnboardingCandidateException(
+          tokens: PersistedAuthTokens(
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken!,
+            userId: session.user.id,
+            expiresAtEpochSeconds: session.expiresAt,
+          ),
+          message: e.message,
+        );
+      }
+      rethrow;
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw ErrorMapper.map(e);
+    }
+  }
+
+  @override
+  Future<bool> signInWithGoogle() async {
+    try {
+      return await _client.auth.signInWithOAuth(
+        sb.OAuthProvider.google,
+        redirectTo: googleOAuthRedirectUri,
+        authScreenLaunchMode: sb.LaunchMode.externalApplication,
       );
     } catch (e) {
       if (e is AppException) rethrow;
@@ -94,20 +148,37 @@ class SupabaseAuthGateway implements AuthGateway {
         return null;
       }
 
-      final profile = await validateActiveDriverAccount(
+      final tokens = PersistedAuthTokens(
+        accessToken: activeSession.accessToken,
+        refreshToken: activeSession.refreshToken!,
+        userId: activeSession.user.id,
+        expiresAtEpochSeconds: activeSession.expiresAt,
+      );
+
+      final profile = await _validateActiveDriverAccountInternal(
         userId: activeSession.user.id,
         accessToken: activeSession.accessToken,
+        signOutOnMissingProfile: false,
       );
 
       return DriverSession(
-        tokens: PersistedAuthTokens(
-          accessToken: activeSession.accessToken,
-          refreshToken: activeSession.refreshToken!,
-          userId: activeSession.user.id,
-          expiresAtEpochSeconds: activeSession.expiresAt,
-        ),
+        tokens: tokens,
         profile: profile,
       );
+    } on AccountInactiveException catch (e) {
+      final session = _client.auth.currentSession;
+      if (session != null && session.refreshToken != null) {
+        throw OnboardingCandidateException(
+          tokens: PersistedAuthTokens(
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken!,
+            userId: session.user.id,
+            expiresAtEpochSeconds: session.expiresAt,
+          ),
+          message: e.message,
+        );
+      }
+      rethrow;
     } catch (e) {
       if (e is AppException) rethrow;
       throw ErrorMapper.map(e);
@@ -118,6 +189,35 @@ class SupabaseAuthGateway implements AuthGateway {
   Future<DriverProfileInfo> validateActiveDriverAccount({
     required String userId,
     required String accessToken,
+  }) =>
+      _validateActiveDriverAccountInternal(
+        userId: userId,
+        accessToken: accessToken,
+        signOutOnMissingProfile: true,
+      );
+
+  @override
+  Future<DriverProfileInfo> validateSessionForSignIn({
+    required PersistedAuthTokens tokens,
+  }) async {
+    try {
+      return await _validateActiveDriverAccountInternal(
+        userId: tokens.userId,
+        accessToken: tokens.accessToken,
+        signOutOnMissingProfile: false,
+      );
+    } on AccountInactiveException catch (e) {
+      throw OnboardingCandidateException(
+        tokens: tokens,
+        message: e.message,
+      );
+    }
+  }
+
+  Future<DriverProfileInfo> _validateActiveDriverAccountInternal({
+    required String userId,
+    required String accessToken,
+    required bool signOutOnMissingProfile,
   }) async {
     try {
       final profileRow = await _client
@@ -129,7 +229,9 @@ class SupabaseAuthGateway implements AuthGateway {
           .maybeSingle();
 
       if (profileRow == null) {
-        await _safeLocalSignOut();
+        if (signOutOnMissingProfile) {
+          await _safeLocalSignOut();
+        }
         throw const AccountInactiveException(
           'No se encontró un perfil válido para esta cuenta.',
         );
@@ -137,7 +239,9 @@ class SupabaseAuthGateway implements AuthGateway {
 
       final isActive = profileRow['is_active'] as bool? ?? false;
       if (!isActive) {
-        await _safeLocalSignOut();
+        if (signOutOnMissingProfile) {
+          await _safeLocalSignOut();
+        }
         throw const AccountInactiveException();
       }
 

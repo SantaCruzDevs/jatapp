@@ -1,6 +1,8 @@
+import '../../../core/storage/secure_session_storage.dart';
 import 'driver_session.dart';
 
 enum AuthSessionEventType {
+  signedIn,
   signedOut,
   tokenRefreshed,
   sessionExpired,
@@ -31,6 +33,8 @@ abstract interface class AuthGateway {
     required String password,
   });
 
+  Future<bool> signInWithGoogle();
+
   Future<DriverSession?> restoreSession({
     required String refreshToken,
   });
@@ -38,6 +42,10 @@ abstract interface class AuthGateway {
   Future<DriverProfileInfo> validateActiveDriverAccount({
     required String userId,
     required String accessToken,
+  });
+
+  Future<DriverProfileInfo> validateSessionForSignIn({
+    required PersistedAuthTokens tokens,
   });
 
   Future<DriverSession> reauthenticateAfterPasswordChange({

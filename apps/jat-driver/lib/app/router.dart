@@ -12,6 +12,8 @@ import '../features/balance/presentation/driver_balance_screen.dart';
 import '../features/history/presentation/driver_history_screen.dart';
 import '../features/home/presentation/driver_home_screen.dart';
 import '../features/notifications/application/notification_controller.dart';
+import '../features/onboarding/presentation/onboarding_wizard_screen.dart';
+import '../features/onboarding/presentation/register_account_screen.dart';
 import '../features/rides/presentation/ride_detail_screen.dart';
 import '../features/shell/presentation/driver_shell_screen.dart';
 import '../features/tickets/presentation/driver_tickets_screen.dart';
@@ -47,7 +49,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         case AuthStatus.loading:
           return loc == '/splash' ? null : '/splash';
         case AuthStatus.unauthenticated:
-          return loc == '/login' ? null : '/login';
+          if (loc == '/login' || loc == '/register') return null;
+          return '/login';
+        case AuthStatus.onboarding:
+          return loc == '/onboarding' ? null : '/onboarding';
         case AuthStatus.mustChangePassword:
           return loc == '/must-change-password'
               ? null
@@ -78,6 +83,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const LoginScreen(),
       ),
       GoRoute(
+        path: '/register',
+        builder: (context, state) => const RegisterAccountScreen(),
+      ),
+      GoRoute(
+        path: '/onboarding',
+        builder: (context, state) => const OnboardingHostScreen(),
+      ),
+      GoRoute(
         path: '/must-change-password',
         builder: (context, state) => const MustChangePasswordScreen(),
       ),
@@ -88,16 +101,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(
             routes: [
               GoRoute(
-                path: '/home',
-                builder: (context, state) => const DriverHomeScreen(),
+                path: '/history',
+                builder: (context, state) => const DriverHistoryScreen(),
               ),
             ],
           ),
           StatefulShellBranch(
             routes: [
               GoRoute(
-                path: '/history',
-                builder: (context, state) => const DriverHistoryScreen(),
+                path: '/home',
+                builder: (context, state) => const DriverHomeScreen(),
               ),
             ],
           ),

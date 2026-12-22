@@ -52,6 +52,15 @@ class _FakeAuthGateway implements AuthGateway {
       sessionOnSignIn!;
 
   @override
+  Future<bool> signInWithGoogle() async => false;
+
+  @override
+  Future<DriverProfileInfo> validateSessionForSignIn({
+    required PersistedAuthTokens tokens,
+  }) =>
+      throw UnimplementedError();
+
+  @override
   Future<void> signOut() async {}
 
   @override

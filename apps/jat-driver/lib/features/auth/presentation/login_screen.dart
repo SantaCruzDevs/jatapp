@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_colors.dart';
@@ -16,17 +17,47 @@ class LoginScreen extends ConsumerStatefulWidget {
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends ConsumerState<LoginScreen> {
+class _LoginScreenState extends ConsumerState<LoginScreen>
+    with WidgetsBindingObserver {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
+  bool _googleLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _googleLoading) {
+      Future<void>.delayed(const Duration(milliseconds: 1200), () {
+        if (mounted && _googleLoading) {
+          setState(() => _googleLoading = false);
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _signInWithGoogle() async {
+    if (_googleLoading) return;
+    setState(() => _googleLoading = true);
+    final launched =
+        await ref.read(authControllerProvider.notifier).signInWithGoogle();
+    if (mounted && !launched) {
+      setState(() => _googleLoading = false);
+    }
   }
 
   Future<void> _submit() async {
@@ -162,7 +193,36 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           label: 'Iniciar sesión',
                           isLoading: isLoading,
                           icon: Icons.login_rounded,
-                          onPressed: _submit,
+                          onPressed: _googleLoading ? null : _submit,
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: (isLoading || _googleLoading)
+                              ? null
+                              : _signInWithGoogle,
+                          icon: _googleLoading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.g_mobiledata_rounded, size: 24),
+                          label: Text(
+                            _googleLoading
+                                ? 'Abriendo Google...'
+                                : 'Continuar con Google',
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        TextButton(
+                          onPressed: (isLoading || _googleLoading)
+                              ? null
+                              : () => context.go('/register'),
+                          child: const Text(
+                            '¿Quieres ser motoquero? Regístrate aquí',
+                          ),
                         ),
                       ],
                     ),

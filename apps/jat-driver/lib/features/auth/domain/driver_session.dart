@@ -43,6 +43,7 @@ enum AuthStatus {
   loading,
   authenticated,
   mustChangePassword,
+  onboarding,
   unauthenticated,
 }
 
@@ -50,33 +51,45 @@ class AuthState {
   const AuthState({
     required this.status,
     this.session,
+    this.onboardingTokens,
     this.errorMessage,
   });
 
   const AuthState.initial()
       : status = AuthStatus.initial,
         session = null,
+        onboardingTokens = null,
         errorMessage = null;
 
   const AuthState.loading()
       : status = AuthStatus.loading,
         session = null,
+        onboardingTokens = null,
         errorMessage = null;
 
   const AuthState.authenticated(DriverSession this.session)
       : status = AuthStatus.authenticated,
+        onboardingTokens = null,
         errorMessage = null;
 
   const AuthState.mustChangePassword(DriverSession this.session)
       : status = AuthStatus.mustChangePassword,
+        onboardingTokens = null,
+        errorMessage = null;
+
+  const AuthState.onboarding(PersistedAuthTokens this.onboardingTokens)
+      : status = AuthStatus.onboarding,
+        session = null,
         errorMessage = null;
 
   const AuthState.unauthenticated({this.errorMessage})
       : status = AuthStatus.unauthenticated,
-        session = null;
+        session = null,
+        onboardingTokens = null;
 
   final AuthStatus status;
   final DriverSession? session;
+  final PersistedAuthTokens? onboardingTokens;
   final String? errorMessage;
 
   bool get isAuthenticated => status == AuthStatus.authenticated;
