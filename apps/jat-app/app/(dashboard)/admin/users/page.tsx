@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
+import DriverRequestsPanel from '@/components/admin/DriverRequestsPanel';
 import {
   getProfiles,
   updateProfile,
@@ -61,6 +62,7 @@ export default function UsersAdminPage() {
   // Active User Role & ID
   const [activeUserRole, setActiveUserRole] = useState<UserRole | null>(null);
   const [activeUserId, setActiveUserId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'users' | 'driver-requests'>('users');
 
   // Filter state
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
@@ -540,6 +542,38 @@ export default function UsersAdminPage() {
       />
 
       <main className="p-3 sm:p-6 lg:p-8 space-y-4 sm:space-y-6">
+        {/* Pestañas de administración */}
+        <div className="flex items-center gap-2 border-b border-[#334155] pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={`px-4 py-2 rounded-xl text-xs font-heading font-bold uppercase transition-colors flex items-center gap-2 ${
+              activeTab === 'users'
+                ? 'bg-[#FDDE12] text-[#0F172A]'
+                : 'bg-[#1E293B] text-slate-300 hover:bg-[#334155]'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Usuarios y Roles</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('driver-requests')}
+            className={`px-4 py-2 rounded-xl text-xs font-heading font-bold uppercase transition-colors flex items-center gap-2 ${
+              activeTab === 'driver-requests'
+                ? 'bg-[#FDDE12] text-[#0F172A]'
+                : 'bg-[#1E293B] text-slate-300 hover:bg-[#334155]'
+            }`}
+          >
+            <Bike className="w-4 h-4" />
+            <span>Solicitudes Motoqueros</span>
+          </button>
+        </div>
+
+        {activeTab === 'driver-requests' ? (
+          <DriverRequestsPanel />
+        ) : (
+        <>
         {/* Banner Alert Messages */}
         {errorMsg && (
           <div className="p-4 bg-rose-950/80 border border-rose-800 text-rose-200 rounded-xl text-xs flex items-center justify-between shadow-lg">
@@ -812,6 +846,8 @@ export default function UsersAdminPage() {
             </div>
           )}
         </div>
+        </>
+        )}
       </main>
 
       {/* CREATE NEW USER MODAL */}

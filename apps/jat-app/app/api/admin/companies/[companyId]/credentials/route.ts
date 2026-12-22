@@ -314,6 +314,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         full_name: company.business_name,
         phone: company.phone || null,
         role: 'CLIENT_USER',
+        is_active: true,
         must_change_password: true,
         updated_at: new Date().toISOString(),
       });

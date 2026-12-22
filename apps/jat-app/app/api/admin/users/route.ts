@@ -270,6 +270,7 @@ export async function POST(request: NextRequest) {
         full_name,
         phone: phone || null,
         role: targetRole,
+        is_active: true,
         updated_at: new Date().toISOString(),
       })
       .select()
