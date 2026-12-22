@@ -3,7 +3,9 @@
 
 - **Fecha:** `2026-12-15`
 - **Plan de referencia:** `AIProjectMemory/FASE03_IMPLEMENTATION_PLAN.md` (BLOQUE 1)
-- **Estado de BLOQUE 1:** **`PASS (LOCAL + E2E STAGING VERIFIED; PENDIENTE COMMIT/PUSH DE CORRECCIÓN HTTPONLY + OPCIÓN B)`** *(Validación unitaria, build, E2E móvil `emulator-5554` y E2E Web `HttpOnly` en `PASS`)*
+- **Commits publicados:** `9014736ad19c20a614cf8305be51818c6870b1ee` (inicial, `9` archivos: Dual Transport Bearer en `force-password-change` + flujo móvil) y `6656947be6b6dbb87e0b891f877006b2c6c46610` (`19` archivos: `HttpOnly` Web + proxy BFF + SSE) en `origin/staging`
+- **Vercel Preview:** `dpl_7PiD1B7UUj4Js1yA88RQBpeVkGLg` (`Ready`, `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`, conectado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co`)
+- **Estado de BLOQUE 1:** **`CLOSED — PASS`** *(Validación unitaria, build, E2E móvil `emulator-5554`, E2E Web `HttpOnly` y Vercel Preview `Ready` en `PASS`)*
 
 ---
 

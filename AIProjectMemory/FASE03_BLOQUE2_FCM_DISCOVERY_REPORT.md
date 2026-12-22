@@ -104,3 +104,26 @@ El trabajo previo de `BLOQUE E` fue preservado intacto fuera del commit `6656947
     - **PRUEBA A (`POST /api/notifications/flush` cross-origin `403`):** **`BLOCKED`** — En navegador desde `https://jatapp-git-staging-daniel-murichis-projects.vercel.app` hacia `https://jatapp-49w0th8wk-daniel-murichis-projects.vercel.app`, la petición se envió con `sec-fetch-site: cross-site`, pero Chrome bloqueó la respuesta por CORS (`net::ERR_FAILED` sin `Access-Control-Allow-Origin`) ocultando el código HTTP del servidor, y Vercel Deployment Protection bloquea `curl` externo (`401`). *(Cubierto localmente en `test_f03_e_api_and_dispatcher_unit.mjs`.)*
     - **PRUEBAS B, C, D (`POST`/`DELETE /api/mobile/device-tokens` como `DRIVER`: `200`/`400`/`200`):** **`BLOCKED`** — Sin sesión `DRIVER` autenticada ni contraseña de `qa_driver_b1@motojat.test` en el repo (prohibido modificar cuentas o exponer tokens en logs). *(Cubierto localmente en PG17 `F03_BLOQUE_E_PG17_ALL_PASS`.)*
     - **PRUEBA E (`GET /api/cron/notifications-dispatch` con `CRON_SECRET` válido → `200`):** **`BLOCKED`** — `CRON_SECRET` reside exclusivamente en Vercel Preview (enmascarado; prohibido revelar secretos). *(Cubierto localmente en `test_f03_e_api_and_dispatcher_unit.mjs`.)*
+
+---
+
+## 12. Ejecución E2E Controlada en Vercel Preview + Supabase Staging (`2026-12-17`)
+
+- **Script ejecutado:** `apps/jat-app/scratch/run_f03_bloque2_fcm_e2e.ps1` (SHA-256 verificado: `8BD39AA1D114A32CEB7B56F08166E401D9BBE8A761596366B020905946C7630D`).
+- **Entornos:** Vercel Preview (`https://jatapp-rh6batb0i-daniel-murichis-projects.vercel.app`) + Supabase Staging (`sfasatzcowqwrtgsbagh`). Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+- **Resultados reales reportados (`ExitCode = 0`):**
+  - **Prueba A — CSRF cross-origin (`POST /api/notifications/flush`):** **`PASS`** (`HTTP POST=403`, `Content-Type=application/json`).
+  - **Prueba B — Registro `DRIVER` + rechazo `ios` (`POST /api/mobile/device-tokens`):** **`PASS`** (`POST=200`, `ios=400`).
+  - **Prueba C — Anti-hijacking (`POST /api/mobile/device-tokens`):** **`PASS`** (`hijack=403`, `ownB=200`).
+  - **Prueba D — Eliminación, aislamiento y ciclo de vida (`DELETE`/`POST /api/mobile/device-tokens`):** **`PASS`** (`delByB=200`, `delByA=200`, `reregA=200`).
+  - **Prueba E — `CRON_SECRET` (`GET /api/cron/notifications-dispatch`):** **`BLOCKED` (deliberado por diseño)** (`noAuth=401 PASS`, `badAuth=401 PASS`, `validAuth=OMITIDO` por ventana TOCTOU sin `dry_run`).
+  - **Prueba F — Integridad final en Staging:** **`PASS`** (`outbox=200`, `tokens=200`, `synth=200`).
+- **Análisis de evidencia y alcance:**
+  - *Protección CSRF, restricción a `DRIVER`, anti-hijacking y ciclo de vida (`A–D`):* confirmados directamente por los códigos HTTP y aserciones de BD integradas en el script auditado.
+  - *Revocación de sesiones efímeras, ausencia de tokens sintéticos residuales y ausencia de registros en `notification_outbox`:* los códigos `outbox=200, tokens=200, synth=200` por sí solos solo acreditan respuestas HTTP `200`, pero la lógica fail-closed verificada del script (`8BD39AA1...`, `L790`) únicamente permite `F = PASS` y `ExitCode = 0` cuando `$allCreatedSessionsRevoked = $true`, `$cleanupErrors.Count = 0` y los tres conteos (`outbox`, `tokens`, `synth`) son `0`.
+  - *Ausencia de envíos Firebase reales:* confirmada por no invocarse `/api/notifications/flush` con sesión autorizada en `A–D`, omitirse `validAuth` en `E`, y exigirse `notification_outbox = 0` para `F = PASS`.
+- **Pendientes y estado de cierre:**
+  - **Protección temporal de Vercel (`Protection Bypass for Automation`):** **revocada manualmente por el usuario** (confirmación expresa recibida).
+  - **Prueba `E` (`validAuth`):** omitida deliberadamente por diseño (ventana TOCTOU sin `dry_run`); no constituye `FAIL` ni queda como pendiente de ejecución obligatoria en Preview. No se ejecutó prueba positiva de `CRON_SECRET` en Preview.
+- **Estado formal del bloque:** **`FASE 03 — BLOQUE 2: CLOSED — PASS`** (`A–D PASS`, `E` omitida deliberadamente por diseño, `F PASS`, `ExitCode=0`, bypass temporal de Vercel revocado, Producción `kttrzfwgccsukwkgogox` y `apps/jat-demo` intactos).
+- **Próximo bloque:** **`FASE 03 — BLOQUE 3: FCM FLUTTER / ANDROID DRIVER`** — iniciar con **DISCOVERY y auditoría diferencial** (sin modificar código, Firebase, Supabase ni Vercel hasta autorización expresa), respetando `D-055`, `D-056` y `D-060`, sin mapas/GPS ni ofertas de carreras.

@@ -15,13 +15,16 @@
 - **Hallazgo crítico pre-E2E:** La adaptación Dual Transport (`Bearer`) de `apps/jat-app/app/api/auth/force-password-change/route.ts` y `apps/jat-app/lib/auth/require-active-user.ts` existe **solo en local**. El Preview actual (`51c99b1`) todavía ejecuta la versión cookie-only.
   - **Prerrequisito para `E2E-03` contra Preview:** Autorizar commit selectivo de BLOQUE 1 + push a `origin/staging` y verificar nuevo deployment `Ready` en Vercel Preview conectado exclusivamente a `sfasatzcowqwrtgsbagh`.
 - **`apps/jat-driver`:** Configurado mediante `--dart-define` (`EnvConfig.fromDartDefines`), `HttpBffAuthService` construye `${env.bffBaseUrl}/api/auth/force-password-change` (por lo tanto `BFF_BASE_URL` **no debe llevar `/` final**). No contiene `SUPABASE_SERVICE_ROLE_KEY`.
+- **Opción B habilitada para E2E en Android Emulator (sin SSO de Vercel Preview):**
+  - Levantar BFF local conectado a Staging: `npm --prefix apps/jat-app run start -- -H 0.0.0.0 -p 3100` (puerto `3000` puede presentar `EACCES` en Windows).
+  - En `apps/jat-driver`, `android/app/src/debug/AndroidManifest.xml` habilita `android:usesCleartextTraffic="true"` solo en builds debug para permitir `BFF_BASE_URL=http://10.0.2.2:3100` con `JAT_ENV=staging`.
 
-### 1.2 Variables requeridas para compilar/ejecutar `apps/jat-driver` (Staging)
+### 1.2 Variables requeridas para compilar/ejecutar `apps/jat-driver` (Staging + BFF Local Opción B)
 ```bash
 flutter run --dart-define=JAT_ENV=staging \
   --dart-define=SUPABASE_URL=https://sfasatzcowqwrtgsbagh.supabase.co \
   --dart-define=SUPABASE_ANON_KEY=<STAGING_ANON_KEY> \
-  --dart-define=BFF_BASE_URL=https://jatapp-git-staging-daniel-murichis-projects.vercel.app
+  --dart-define=BFF_BASE_URL=http://10.0.2.2:3100
 ```
 - **Regla de seguridad:** Nunca pasar `SUPABASE_SERVICE_ROLE_KEY` en `--dart-define`, nunca usar `kttrzfwgccsukwkgogox` (Producción), y nunca imprimir secretos en logs.
 

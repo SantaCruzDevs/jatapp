@@ -86,10 +86,10 @@
 - **Rollback (`DB_RB`):** `ALTER PUBLICATION supabase_realtime DROP TABLE public.rides` + restauración de `operations/page.tsx`.
 
 ### Bloque E — FCM (`user_device_tokens` + Transactional Outbox)
-- **Pruebas SQL (PG17) y Unitarias:**
-  - `assign_ride_driver_atomic` / `reassign_ride_driver_atomic` / cancelación insertan fila `PENDING` en `notification_outbox` dentro de la misma transacción; si la transacción hace `ROLLBACK`, **no** queda evento en `notification_outbox`.
+- **Pruebas SQL (PG17) y Unitarias (ver `FASE03_BLOQUE_E_FCM_DISCOVERY_REPORT.md`):**
+  - Trigger `trg_enqueue_ride_fcm_outbox` sobre `public.rides` (`assign`, `reassign` -> `RIDE_ASSIGNED` + `RIDE_REASSIGNED_AWAY`, `cancel`, `surcharge_resolved`) inserta fila `PENDING` en `notification_outbox` dentro de la misma transacción; si la transacción hace `ROLLBACK`, **no** queda evento en `notification_outbox`.
   - `event_key` único previene duplicados (`ON CONFLICT (event_key) DO NOTHING`).
-  - Worker servidor reclama con `FOR UPDATE SKIP LOCKED`, ejecuta reintentos controlados con `next_retry_at`, mueve a `DEAD_LETTER` tras `max_attempts`, y desactiva (`is_active = FALSE`) tokens con error `registration-token-not-registered`.
+  - Worker servidor reclama con `FOR UPDATE SKIP LOCKED` y lease de `120s` (`locked_at` + `lock_token`), recupera eventos `PROCESSING` abandonados, rechaza `mark_notification_outbox_result` con `lock_token` expirado, ejecuta reintentos con `next_retry_at`, mueve a `DEAD_LETTER` tras `max_attempts`, desactiva tokens `UNREGISTERED`, y verifica `claim`/`mark` rechazando `authenticated`/`anon`, autorización Central en `/api/notifications/flush` y `CRON_SECRET` en `/api/cron/notifications-dispatch`.
 - **Pruebas HTTP con JWT reales (`Bearer`) & Emulador API 37:** Registro/baja de token en `/api/mobile/device-tokens` rechazando `anon`/`is_active = false`/JWT revocado; recepción de push único (sin duplicados) en asignación, reasignación (`Driver A` y `Driver B`) y cancelación.
 - **Rollback (`DB_RB`):** `DROP TABLE` de `notification_outbox` y `user_device_tokens` + limpieza de triggers/inserts en RPCs.
 

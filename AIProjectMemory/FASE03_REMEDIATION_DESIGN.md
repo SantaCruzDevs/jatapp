@@ -138,11 +138,11 @@ Sin colas externas (sin RabbitMQ/BullMQ); se implementa **Transactional Outbox**
    - `payload JSONB NOT NULL` (`ride_id`, `ride_code`, `event_key`)
    - `delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (delivery_status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED', 'DEAD_LETTER'))`
    - `attempt_count INT NOT NULL DEFAULT 0`, `max_attempts INT NOT NULL DEFAULT 5`, `next_retry_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `locked_at TIMESTAMPTZ`, `last_error TEXT`, `sent_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
-3. **Ciclo de vida:**
-   - **Registro transaccional:** Las RPCs/operaciones (`assign_ride_driver_atomic`, `reassign_ride_driver_atomic`, `update_ride_status_atomic`, resolución de recargo) insertan en `notification_outbox` dentro de la **misma transacción** (`ON CONFLICT (event_key) DO NOTHING`).
-   - **Procesamiento servidor (Next.js BFF/Cron):** Reclama lotes con `FOR UPDATE SKIP LOCKED` (`PENDING`/`FAILED` con `next_retry_at <= now()`), envía vía Firebase Admin SDK (`service_account` solo en servidor).
-   - **Reintentos y errores:** Si falla transitoriamente, incrementa `attempt_count` y fija backoff exponencial (`next_retry_at`); al superar `max_attempts`, pasa a `DEAD_LETTER`. Si FCM responde token inválido (`registration-token-not-registered`), marca `user_device_tokens.is_active = FALSE`.
-   - **Deduplicación en cliente:** Flutter deduplica por `event_key` y siempre consulta `public.rides` como fuente de verdad.
+3. **Ciclo de vida (diseño definitivo `FASE03_BLOQUE_E_FINAL_DESIGN_PASS`):**
+   - **Registro transaccional sin alterar RPCs de negocio:** Trigger `AFTER INSERT OR UPDATE ON public.rides` (`trg_enqueue_ride_fcm_outbox`, `SECURITY DEFINER`, `OWNER postgres`) inserta en `notification_outbox` dentro de la **misma transacción** usando `event_key` con `txid_current()` + `nextval('public.notification_outbox_event_seq')` (sin pérdida en múltiples transiciones dentro de una misma TX), cubriendo `RIDE_ASSIGNED`, `RIDE_REASSIGNED_AWAY`, `RIDE_CANCELLED` y `SURCHARGE_RESOLVED`.
+   - **Registro seguro de tokens (`user_device_tokens` + `D-055`):** `GRANT SELECT` exclusivo a `authenticated` (RLS `profile_id = auth.uid() AND is_active_account()`), mutaciones únicamente vía `register_device_token_atomic` / `deactivate_device_token_atomic` (`platform = 'android'` en piloto) y `/api/mobile/device-tokens` (`D-055` Bearer).
+   - **Lease (`120s`) y procesamiento servidor:** `/api/notifications/flush` (Central `SUPERADMIN..OPERATOR` + cooldown) y `/api/cron/notifications-dispatch` (`CRON_SECRET`) reclaman lotes vía `claim_notification_outbox_batch` (`service_role` exclusivo, `FOR UPDATE SKIP LOCKED`, recupera `PROCESSING` con `locked_at < now() - 120s` y asigna `lock_token`), y `mark_notification_outbox_result` exige `lock_token` vigente.
+   - **Entrega `at-least-once` y deduplicación en Android:** FCM no garantiza `exactly-once`; si el worker falla tras envío antes de marcar `SENT`, al vencer el lease de `120s` se reenvía y Android deduplica persistentemente por `data.event_key`, consultando `public.rides` como fuente de verdad. Ante `UNREGISTERED`, desactiva `user_device_tokens.is_active = FALSE`.
 
 ---
 

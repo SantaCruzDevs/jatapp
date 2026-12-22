@@ -48,21 +48,31 @@ Endpoint probado: `POST https://sfasatzcowqwrtgsbagh.supabase.co/rest/v1/rpc/rea
 | Rol / Contexto | Código HTTP | Código PG/PostgREST | Mensaje observado | Estado |
 | :--- | :---: | :---: | :--- | :---: |
 | **`anon`** (`ANON_KEY`) | **`401`** | `42501` | `permission denied for function reactivate_driver` | **PASS** |
+| **`DRIVER`** (JWT real en memoria, `driver_id` válido) | **`403`** | `42501` | `Permiso denegado: rol no autorizado para reactivar motoquero.` | **PASS** |
+| **`OPERATOR`** (JWT real en memoria, `driver_id` válido) | **`403`** | `42501` | `Permiso denegado: rol no autorizado para reactivar motoquero.` | **PASS** |
 | **`service_role`** (`p_driver_id` inexistente) | **`400`** | `P0001` | `Motoquero no encontrado.` *(superó auth sin escribir)* | **PASS** |
-| **JWT `DRIVER` / `SUPERADMIN` HTTP real** | — | — | No ejecutado por ausencia de credenciales de usuario en `.env.staging` | **PENDIENTE** |
 
 ---
 
-## 4. Estado de Aplicación WebApp y Rollback
+## 4. Estado de Aplicación WebApp, Vercel Preview y Bloqueos
 
-- **WebApp (`apps/jat-app/lib/services/drivers.ts`):** El cambio que impide ejecutar el fallback client-side ante errores `42501` o de negocio está implementado y compilado localmente (`tsc`, `lint`, `next build` PASS), pero **pendiente de commit, push y despliegue en Vercel Preview**. La prueba E2E visual en `/drivers` queda pendiente hasta desplegar dicho cambio y contar con un conductor de prueba en estado `'baja'`.
+- **Commit publicado en `origin/staging`:** `f9fc45b0dbee106384242ae5f00e245e5b56df31` (`feat(security): complete phase 03 block A hardening`, 12 archivos, incluye `apps/jat-app/lib/services/drivers.ts`).
+- **Vercel Preview (`dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u`):**
+  - Estado **`Ready` (`Latest`)**, entorno **`Preview`** (no Production), rama `staging`, commit `f9fc45b0dbee106384242ae5f00e245e5b56df31`.
+  - Variables configuradas en Preview (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`; *Reveal Value* requirió 2FA, pero el tráfico de red en runtime confirmó exclusivamente `sfasatzcowqwrtgsbagh.supabase.co` y `0` solicitudes a `kttrzfwgccsukwkgogox`).
+- **E2E `SUPERADMIN` en `/drivers` (`https://jatapp-git-staging-daniel-murichis-projects.vercel.app/drivers`):**
+  - `GET /drivers` → HTTP **`200`**, `0` errores de consola, `0` errores de página, `0` HTTP `500`, `deploymentId=dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` confirmado.
+  - **Prueba funcional controlada (`Moto 20`):**
+    - **Conductor seleccionado:** `id = 650ff093-f5a4-4c06-89e7-7f64c4932b6d` (`profile_id = 0af5b492-3d2d-448c-b7c9-f449ebc4c22b`, `Moto 20`, placa `QA-M20`, `movil_number = 20`, `status = 'available'`, `0` carreras activas).
+    - **Preparación temporal:** `status` pasado temporalmente a `'baja'` sin tocar `profiles` (`bajaCount = 1`, `availableCount = 19`).
+    - **Ejecución UI + RPC (`SUPERADMIN`):** Clic en *"Reactivar Motoquero"* → confirmación → `POST https://sfasatzcowqwrtgsbagh.supabase.co/rest/v1/rpc/reactivate_driver` devolvió HTTP **`200`** (`status = "available"`, `movil_number = 20`), sin fallback `PATCH /rest/v1/drivers`; banner UI `"El motoquero Moto 20 fue reactivado exitosamente con el Móvil #20."`.
+    - **Restauración y verificación final:** `Moto 20` volvió a `status = 'available'`, `movil_number = 20` (`available = 20`, `baja = 0`); `profiles.is_active = true`, `token_valid_after = '-infinity'`, `must_change_password = false` intactos; traza `PROFILE_UPDATED` (`driver_operational_reactivation`) registrada en `user_lifecycle_audit_log`.
 - **Rollback disponible:** Probado previamente en PostgreSQL 17 local (`DB_RB`: `F03_BLOQUE_A_PG17_ALL_PASS`), restaurando definición histórica sin reabrir `PUBLIC`, `anon` ni `authenticated`.
-- **Incidencias:** Ninguna en base de datos ni en `SUPERADMIN`.
+- **Incidencias:** Ninguna en base de datos, Preview ni en `SUPERADMIN`.
 
 ---
 
 ## 5. Dictamen Final
 
-**`STAGING_BLOQUE_A_PARTIAL`**
-- Base de datos Staging (`sfasatzcowqwrtgsbagh`) endurecida y verificada (`78/78`, `SEC-F02-01` cerrada en SQL y HTTP `anon`).
-- Pendiente únicamente integrar/desplegar `apps/jat-app/lib/services/drivers.ts` en Vercel Preview y completar la verificación HTTP/WebApp con sesión `SUPERADMIN` y `DRIVER`.
+**`STAGING_BLOQUE_A_PASS`**
+- Base de datos Staging (`sfasatzcowqwrtgsbagh` `78/78`), HTTP real (`anon=401`, `DRIVER=403`, `OPERATOR=403`, `service_role=400`), deployment Vercel Preview (`dpl_5eZsqdk88wBy7BYuUVp8fjyqwz4u` → `sfasatzcowqwrtgsbagh`) y flujo E2E completo de reactivación en `/drivers` con `SUPERADMIN` **100% verificados y aprobados**.
