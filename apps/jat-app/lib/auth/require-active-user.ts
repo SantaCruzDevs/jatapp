@@ -21,6 +21,7 @@ export interface ActiveSessionContext {
   role: UserRole;
   isActive: boolean;
   accessToken: string | null;
+  sessionId: string | null;
   transport: 'bearer' | 'cookie';
   profile?: ActiveProfileDetails;
 }
@@ -41,6 +42,25 @@ export function decodeJwtIatSeconds(accessToken: string | null | undefined): num
   try {
     const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { iat?: number };
     return typeof payload.iat === 'number' && Number.isFinite(payload.iat) ? payload.iat : null;
+  } catch {
+    return null;
+  }
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function decodeJwtSessionId(accessToken: string | null | undefined): string | null {
+  if (!accessToken || typeof accessToken !== 'string') return null;
+  const parts = accessToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      session_id?: unknown;
+    };
+    if (typeof payload.session_id === 'string' && UUID_REGEX.test(payload.session_id.trim())) {
+      return payload.session_id.trim();
+    }
+    return null;
   } catch {
     return null;
   }
@@ -180,14 +200,66 @@ export async function requireActiveApiUser(
   }
 
   const iat = decodeJwtIatSeconds(accessToken);
+  const sessionId = decodeJwtSessionId(accessToken);
+
   if (isTokenIssuedBeforeCutoff(iat, typedProfile.token_valid_after)) {
     return {
       ok: false,
       response: NextResponse.json(
-        { error: 'Sesión invalidada por cambio de credenciales o estado. Inicie sesión nuevamente.' },
+        {
+          error: 'Sesión invalidada por cambio de credenciales o cierre global. Inicie sesión nuevamente.',
+          code: 'TOKEN_CUTOFF_REVOKED',
+        },
         { status: 401 }
       ),
     };
+  }
+
+  if (typedProfile.token_valid_after && typedProfile.token_valid_after !== '-infinity') {
+    if (!sessionId || iat === null) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: 'Sesión sin identificador válido o revocada. Inicie sesión nuevamente.',
+            code: 'TOKEN_CUTOFF_REVOKED',
+          },
+          { status: 401 }
+        ),
+      };
+    }
+
+    const { data: sessionValid, error: sessionCheckErr } = await supabaseAdmin.rpc(
+      'is_session_valid_for_cutoff',
+      {
+        p_user_id: userId,
+        p_session_id: sessionId,
+        p_iat_epoch: Math.floor(iat),
+      }
+    );
+
+    if (sessionCheckErr) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'Servicio de verificación de sesión temporalmente no disponible.' },
+          { status: 503 }
+        ),
+      };
+    }
+
+    if (sessionValid !== true) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: 'Sesión revocada por cierre de sesión o cambio de credenciales. Inicie sesión nuevamente.',
+            code: 'TOKEN_CUTOFF_REVOKED',
+          },
+          { status: 401 }
+        ),
+      };
+    }
   }
 
   return {
@@ -197,6 +269,7 @@ export async function requireActiveApiUser(
       role: typedProfile.role as UserRole,
       isActive: true,
       accessToken,
+      sessionId,
       transport,
       ...(options?.includeFullProfile ? { profile: typedProfile as ActiveProfileDetails } : {}),
     },

@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { createClient as createServerClient } from '@/lib/supabase/server';
 import { assertSafeSupabaseUrl } from '@/lib/supabase/env-guard';
-import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import { decodeJwtIatSeconds, requireActiveApiUser } from '@/lib/auth/require-active-user';
 import { validatePasswordComplexity } from '@/lib/utils/password-generator';
 
 /**
@@ -19,6 +20,7 @@ export async function POST(request: NextRequest) {
     }
 
     const userId = activeCheck.ctx.userId;
+    const oldIat = decodeJwtIatSeconds(activeCheck.ctx.accessToken);
     const supabaseAdmin = activeCheck.supabaseAdmin;
 
     const { data: authUserData, error: authUserErr } = await supabaseAdmin.auth.admin.getUserById(userId);
@@ -145,18 +147,69 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 8. Desmarcar must_change_password y sellar timestamp en public.profiles
+    // 7.1 Revocar globalmente las sesiones anteriores en GoTrue (best-effort; token_valid_after refuerza corte stateless)
+    if (activeCheck.ctx.accessToken) {
+      const { error: globalSignOutErr } = await supabaseAdmin.auth.admin.signOut(
+        activeCheck.ctx.accessToken,
+        'global'
+      );
+      if (globalSignOutErr) {
+        console.warn('[ForcePasswordChange] Advertencia en signOut global:', globalSignOutErr.message);
+      }
+    }
+
+    // 7.2 Emitir nueva sesión en GoTrue asegurando newIat > oldIat para invalidar JWTs del mismo segundo
+    const issueFreshSession = async () => {
+      if (activeCheck.ctx.transport === 'cookie') {
+        const supabaseServer = await createServerClient();
+        return supabaseServer.auth.signInWithPassword({
+          email: userEmail,
+          password: newPassword,
+        });
+      }
+      return isolatedAuthClient.auth.signInWithPassword({
+        email: userEmail,
+        password: newPassword,
+      });
+    };
+
+    let freshRes = await issueFreshSession();
+    let newIat = decodeJwtIatSeconds(freshRes.data?.session?.access_token);
+
+    if (
+      !freshRes.error &&
+      freshRes.data?.session &&
+      oldIat !== null &&
+      newIat !== null &&
+      newIat <= oldIat
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 1050));
+      freshRes = await issueFreshSession();
+      newIat = decodeJwtIatSeconds(freshRes.data?.session?.access_token);
+    }
+
+    const cutoffSeconds =
+      newIat !== null && (oldIat === null || newIat > oldIat)
+        ? newIat
+        : oldIat !== null
+          ? oldIat + 1
+          : Math.floor(Date.now() / 1000);
+    const tokenValidAfterIso = new Date(cutoffSeconds * 1000).toISOString();
+
+    // 8. Desmarcar must_change_password y sellar password_changed_at + token_valid_after en public.profiles
+    const nowIso = new Date().toISOString();
     const { error: updateProfErr } = await supabaseAdmin
       .from('profiles')
       .update({
         must_change_password: false,
-        password_changed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        password_changed_at: nowIso,
+        token_valid_after: tokenValidAfterIso,
+        updated_at: nowIso,
       })
       .eq('id', user.id);
 
     if (updateProfErr) {
-      console.error('[ForcePasswordChange] Error al desmarcar must_change_password:', updateProfErr);
+      console.error('[ForcePasswordChange] Error al actualizar perfil:', updateProfErr);
       return NextResponse.json(
         {
           error: `La contraseña fue actualizada pero ocurrió un error al registrar el estado del perfil: ${updateProfErr.message}`,
@@ -165,9 +218,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (freshRes.error || !freshRes.data?.session || newIat === null || (oldIat !== null && newIat <= oldIat)) {
+      return NextResponse.json(
+        {
+          error:
+            'Contraseña actualizada y sesiones anteriores revocadas. Inicie sesión nuevamente con su nueva contraseña.',
+          reauthRequired: true,
+        },
+        { status: 503 }
+      );
+    }
+
     return NextResponse.json({
       success: true,
       message: 'Contraseña actualizada exitosamente. Ya puede acceder con normalidad a su portal.',
+      tokenValidAfter: tokenValidAfterIso,
     });
   } catch (err: unknown) {
     console.error('[ForcePasswordChange] Excepción inesperada:', err);
