@@ -58,6 +58,7 @@ try {
 
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://sfasatzcowqwrtgsbagh.supabase.co';
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-staging-key';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-staging-test-key';
 
   const Module = require('node:module');
   const origLoad = Module._load;
@@ -84,6 +85,7 @@ try {
       return {
         createClient: async () => ({
           auth: {
+            getUser: async () => ({ data: { user: null }, error: { message: 'No session' } }),
             signOut: async () => { signOutCalled = true; },
           },
         }),

@@ -13,7 +13,8 @@ const require = createRequire(import.meta.url);
 // 1. Source contract checks
 const fpcSrc = fs.readFileSync(path.join(APP_DIR, 'app/api/auth/force-password-change/route.ts'), 'utf8');
 assert.match(fpcSrc, /requireActiveApiUser\('api\/auth\/force-password-change', request\)/);
-assert.doesNotMatch(fpcSrc, /createServerClient/, 'force-password-change must not rely on cookie-only createServerClient');
+assert.match(fpcSrc, /activeCheck\.ctx\.transport === 'cookie'/, 'createServerClient must remain scoped exclusively to cookie transport');
+assert.match(fpcSrc, /isolatedAuthClient\.auth\.signInWithPassword/, 'bearer transport must keep using isolatedAuthClient');
 assert.match(fpcSrc, /supabaseAdmin\.auth\.admin\.getUserById\(userId\)/);
 
 const loginSrc = fs.readFileSync(path.join(APP_DIR, 'app/api/auth/login/route.ts'), 'utf8');
@@ -52,8 +53,8 @@ try {
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-key';
 
-  function makeJwt(iat) {
-    const b64 = Buffer.from(JSON.stringify({ sub: 'drv-1', iat })).toString('base64url');
+  function makeJwt(iat, sessionId = '11111111-1111-1111-1111-111111111111') {
+    const b64 = Buffer.from(JSON.stringify({ sub: 'drv-1', iat, session_id: sessionId })).toString('base64url');
     return `hdr.${b64}.sig`;
   }
 
@@ -86,13 +87,29 @@ try {
           error: null,
         }),
         updateUserById: async () => ({ error: null }),
+        signOut: async () => ({ error: null }),
       },
       signInWithPassword: async ({ password }) => {
         if (password === 'TempPass#123') {
           return { data: { user: { id: 'drv-1' } }, error: null };
         }
+        if (password === 'NewStrong!Password99') {
+          const nextIat = Math.floor(Date.parse('2026-12-10T00:00:05.000Z') / 1000);
+          return { data: { user: { id: 'drv-1' }, session: { access_token: makeJwt(nextIat) } }, error: null };
+        }
         return { data: { user: null }, error: { message: 'Invalid' } };
       },
+    },
+    rpc: async (fnName, params) => {
+      if (fnName === 'is_session_valid_for_cutoff') {
+        const cutoffSec = Math.floor(Date.parse(state.profile.token_valid_after) / 1000);
+        const valid =
+          Boolean(params?.p_session_id) &&
+          typeof params?.p_iat_epoch === 'number' &&
+          params.p_iat_epoch >= cutoffSec;
+        return { data: valid, error: null };
+      }
+      return { data: null, error: null };
     },
     from: (table) => {
       assert.equal(table, 'profiles');
@@ -136,6 +153,7 @@ try {
           auth: {
             getUser: async () => ({ data: { user: state.cookieUser }, error: state.cookieUser ? null : { message: 'No session' } }),
             getSession: async () => ({ data: { session: state.cookieJwt ? { access_token: state.cookieJwt } : null } }),
+            signInWithPassword: async ({ password }) => mockAdminClient.auth.signInWithPassword({ password }),
           },
         }),
       };
