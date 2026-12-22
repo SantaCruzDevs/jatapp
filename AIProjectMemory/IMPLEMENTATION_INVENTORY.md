@@ -6,8 +6,8 @@
 > - **Regla de Actualización Continua:** Toda implementación autorizada debe registrar qué se implementó, reutilizó y cambió, migraciones aplicadas, pruebas ejecutadas, ambiente verificado, hallazgos cerrados, pendientes y nuevas decisiones aprobadas. **Prohibido marcar un componente como `IMPLEMENTED` sin evidencia de validación acorde a su alcance.**
 > - **Clasificación:** Estados: `IMPLEMENTED`, `PARTIAL`, `MISSING`, `NEEDS_FIX`, `NEEDS_VALIDATION`, `DEPRECATED`. Niveles de evidencia: `LOCAL_CODE_VERIFIED`, `STAGING_VERIFIED`, `PRODUCTION_VERIFIED`, `DESIGN_PROPOSAL`, `NOT_VERIFIED`.
 
-- **Última actualización:** `2026-12-17` (`Consolidación D-063 + Corrección sesión HttpOnly y perfil DRIVER`)
-- **HEAD de referencia:** `730145024b192d4bbbfb7b2302a4b662de8b5731` (`staging` / `origin/staging`)
+- **Última actualización:** `2026-12-22` (`Cierre FASE 07B: Identidad, Registro, Onboarding DRIVER y Google OAuth PKCE`)
+- **HEAD de referencia:** `b51bcb5c7ab2be3c79db2cdc2b1c2ee020d430cc` (`staging` / `origin/staging` — cambios de FASE 07B en working tree pendientes de commit)
 
 ---
 
@@ -77,7 +77,26 @@
 ## 6. Android Driver Core, Driver Onboarding y Verificación Staging (`D-055`, `D-056`, `D-060`)
 
 > **Documento técnico consolidado:** [ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md](ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md)
-> **Estado de verificación por ambiente:** `LOCAL_CODE_VERIFIED` · `STAGING_CATALOG_VERIFICATION = PREPARED` · `STAGING_EXECUTION = PENDING` · `PRODUCTION_VERIFICATION = NOT_PERFORMED`
+> **Estado real por ambiente (`2026-12-22`):**
+> - **Local (`apps/jat-driver` + `apps/jat-app`):** `LOCAL_CODE_VERIFIED` — FASE 05 (`PASS`), FASE 07B Bloques 0–4 (`flutter analyze 0`, `flutter test 83/83 PASS`, `tsc`/`eslint`/`next build 45/45`).
+> - **Staging (`sfasatzcowqwrtgsbagh` + `emulator-5554`):** `STAGING_VERIFIED` — FASE 05 Bloque A (`PASS`), FASE 07B migraciones `20261222000002..04` aplicadas, E2E Email/Password + Google OAuth PKCE (`PASS`), FCM + Realtime (`PASS`).
+> - **Vercel Preview (`staging`):** `STAGING_VERIFIED` hasta FASE 06 (`dpl_7zSpVR4WTAjboDginQnXmSu64fz8`, `HEAD b51bcb5`); cambios de FASE 07B aún locales (sin commit/push/deploy).
+> - **Producción (`kttrzfwgccsukwkgogox`):** `PRODUCTION_VERIFICATION = NOT_PERFORMED` (intacta).
+
+---
+
+## 7. FASE 07B — Identidad, Registro y Onboarding DRIVER (`D-064`–`D-070`)
+
+| Funcionalidad | Estado | Archivos / Migraciones / RPCs | Dependencias | Pruebas / Entornos | Observaciones |
+| :--- | :---: | :--- | :--- | :--- | :--- |
+| **Bloque 0 — Hardening de identidad (`handle_new_user()`, invitaciones, admin `is_active: true`)** | `IMPLEMENTED` | `20261222000002_f07b_b0_identity_hardening.sql` + rollback; `app/api/admin/users/route.ts`; `app/api/admin/companies/[companyId]/credentials/route.ts`; `app/api/auth/accept-invitation/route.ts`; `handle_new_user()`; `protect_profile_security_columns()`; `accept_company_invitation_atomic(TEXT)` | FASE 05 (`token_valid_after`, `session_id`), `profiles` triggers | PG17 (`F07B_B0_PG17_ALL_PASS`), Staging (`STAGING_F07B_B0_ALL_PASS`), HTTP local `B1`/`B2`/`B3` (`HTTP_F07B_B0_ALL_PASS`) | **`COMPLETED`** (obs. previa: `auth.signUp()` directo `anon` diferido por `429 over_email_send_rate_limit`). |
+| **Bloque 1 — Solicitudes `DRIVER`, Storage privado y RPCs atómicas (`D-063`, `D-068`, `D-070`)** | `IMPLEMENTED` | `20261222000003_f07b_b1a_requests_and_storage.sql` + rollback; `20261222000004_f07b_b1b_onboarding_rpcs.sql` + rollback; `driver_registration_requests`; bucket `driver-onboarding-docs`; `submit_driver_registration_request`; `approve_driver_registration_request`; `reject_driver_registration_request` | `D-063` (`trg_drivers_assign_movil`), `user_lifecycle_audit_log` (`ONBOARDING_APPROVED`/`REJECTED`), FASE 05 | PG17 (`F07B_B1A_PG17_ALL_PASS`, `F07B_B1B_PG17_ALL_PASS` + concurrencia + rollback `DB_RB`), Staging (`STAGING_F07B_B1_ALL_PASS`) | **`COMPLETED`** en PG17 y Staging (`sfasatzcowqwrtgsbagh`). |
+| **Bloque 2 — BFF Onboarding/Admin y UI Web (`/admin/users`)** | `IMPLEMENTED` | `lib/auth/require-onboarding-applicant.ts`; `lib/onboarding/driver-request-validation.ts`; `/api/onboarding/driver/{status,draft,upload-url,submit}`; `/api/admin/driver-requests{,/[id],/[id]/approve,/[id]/reject}`; `components/admin/DriverRequestsPanel.tsx`; `app/(dashboard)/admin/users/page.tsx` | RPCs Bloque 1, Storage privado, RBAC `user-management.ts`, FASE 05 | `tsc` (`0`), `eslint` (`0`), `next build` (`45/45`), HTTP/Staging (`HTTP_F07B_B2_ALL_PASS`), validación visual `/admin/users` en navegador real (`PASS`, `0` errores 500/JS) | **`COMPLETED`**. |
+| **Bloque 3 — Onboarding `DRIVER` en Android (`apps/jat-driver`)** | `IMPLEMENTED` | `pubspec.yaml` (`image_picker: ^1.2.4`); `lib/features/onboarding/{domain,data,application,presentation}/*`; `driver_session.dart` (`AuthStatus.onboarding`); `supabase_auth_gateway.dart`; `auth_controller.dart`; `login_screen.dart`; `router.dart`; `test/driver_onboarding_test.dart` | BFF Bloque 2, Supabase Auth, `D-065`, `D-068` | `flutter analyze` (`0`), `flutter test` (`83/83 PASS`), APK Debug Staging + E2E `emulator-5554` (`PASS` registro → fotos → `PENDIENTE` → aprobación → `/home` `offline`) | **`COMPLETED`** en Local y Staging. |
+| **Bloque 4 — Google OAuth PKCE en Android (`apps/jat-driver`)** | `IMPLEMENTED` | `AndroidManifest.xml` (deep link `bo.motojat.jatdriver://login-callback`, `applicationId = bo.motojat.jat_driver`); `supabase_bootstrap.dart` (`AuthFlowType.pkce`); `auth_gateway.dart`; `supabase_auth_gateway.dart`; `auth_controller.dart` (`BFF_BASE_URL` + `_tryEnterOnboardingOrReject`); `login_screen.dart`; `register_account_screen.dart`; `test/driver_onboarding_test.dart` | Google Cloud `motajat-staging`, Supabase Staging (`external.google = true`), FASE 05, `D-064`–`D-070` | `flutter analyze` (`0`), `flutter test` (`83/83 PASS`), APK Debug Staging (`JAT_ENV=staging`, `BFF_BASE_URL=http://10.0.2.2:3105`) + E2E interactivo en `emulator-5554`: Google OAuth → onboarding → aprobación (`Móvil #55`) → logout FASE 05 → nuevo login Google → `/home` (Realtime `SUBSCRIBED`, FCM `200 OK`) | **`COMPLETED`** en Local y Staging. |
+
+> **Limpieza Staging post-FASE 07B (`sfasatzcowqwrtgsbagh`):** `driver-onboarding-docs` = `0` objetos; `driver_registration_requests` = `0` registros; `drivers` = `21` registros (`Móvil 55` liberado); sesiones de la identidad sintética `236ab573-...` = `0`. La identidad sintética permanece retenida únicamente en `auth.users` (`40`) y `public.profiles` (`40`) por la FK `ON DELETE RESTRICT` del registro inmutable en `user_lifecycle_audit_log` (no posee sesión activa ni fila de conductor operativo). **Producción (`kttrzfwgccsukwkgogox`) intacta.**
+> **Pendientes menores FASE 07B:** (1) Cámara física real no probada (validado vía Galería/Photo Picker en emulador); (2) Ajuste cosmético del badge de placa en `/admin/users` (`390px`); (3) Commits y push selectivos pendientes de autorización.
 > **Arquitectura objetivo:** `Flutter (UI/sesión segura)` → `Supabase Auth (identidad/sesiones)` + `Next.js (BFF/servidor/FCM)` → `PostgreSQL RLS + Privilegios SQL + RPC + Triggers` + `Supabase Realtime` + `FCM (solo notificaciones de asignación)`. Prohibido `SUPABASE_SERVICE_ROLE_KEY` o lógica financiera duplicada en Flutter.
 
 | Funcionalidad / Hallazgo | Estado | Evidencia / Ambiente | Archivos / RPCs / Diseño | Dependencias / Próxima Acción |
