@@ -72,6 +72,7 @@ class NotificationState {
     this.registeredToken,
     this.lastSignal,
     this.pendingRideId,
+    this.pendingDeviceTakeoverToken,
     this.lastError,
   });
 
@@ -79,6 +80,7 @@ class NotificationState {
   final String? registeredToken;
   final DriverPushSignal? lastSignal;
   final String? pendingRideId;
+  final String? pendingDeviceTakeoverToken;
   final String? lastError;
 
   NotificationState copyWith({
@@ -88,6 +90,8 @@ class NotificationState {
     DriverPushSignal? lastSignal,
     String? pendingRideId,
     bool clearPendingRideId = false,
+    String? pendingDeviceTakeoverToken,
+    bool clearPendingDeviceTakeoverToken = false,
     String? lastError,
     bool clearLastError = false,
   }) {
@@ -99,6 +103,9 @@ class NotificationState {
       lastSignal: lastSignal ?? this.lastSignal,
       pendingRideId:
           clearPendingRideId ? null : (pendingRideId ?? this.pendingRideId),
+      pendingDeviceTakeoverToken: clearPendingDeviceTakeoverToken
+          ? null
+          : (pendingDeviceTakeoverToken ?? this.pendingDeviceTakeoverToken),
       lastError: clearLastError ? null : (lastError ?? this.lastError),
     );
   }
@@ -225,9 +232,12 @@ class NotificationController extends Notifier<NotificationState> {
         'Desactivando token FCM en logout (token_len=${tokenToDeactivate.length})...',
       );
       try {
+        final installationId =
+            await InstallationIdentityStore(_keyStore).getOrCreate();
         await _registrar.deactivateToken(
           accessToken: bearer,
           fcmToken: tokenToDeactivate,
+          installationId: installationId,
         );
         _log('Token FCM desactivado correctamente durante logout.');
       } on TimeoutException {
@@ -243,8 +253,19 @@ class NotificationController extends Notifier<NotificationState> {
       await _keyStore.delete(_lastTokenStorageKey);
     } catch (_) {}
     if (ref.mounted) {
-      state = state.copyWith(clearRegisteredToken: true);
+      state = state.copyWith(
+        clearRegisteredToken: true,
+        clearPendingDeviceTakeoverToken: true,
+      );
     }
+  }
+
+  /// Ejecuta el cambio explícito de propietario del dispositivo cuando la
+  /// instalación tenía una asociación previa con otra cuenta activa (`403`).
+  Future<void> confirmDeviceTakeover() async {
+    final token = state.pendingDeviceTakeoverToken;
+    if (token == null || token.isEmpty) return;
+    await _registerTokenWithBoundedRetry(token, takeover: true);
   }
 
   String? consumePendingRideId() {
@@ -290,29 +311,55 @@ class NotificationController extends Notifier<NotificationState> {
     await _registerTokenWithBoundedRetry(trimmed);
   }
 
-  Future<void> _registerTokenWithBoundedRetry(String fcmToken) async {
+  Future<void> _registerTokenWithBoundedRetry(
+    String fcmToken, {
+    bool takeover = false,
+  }) async {
     final bearer = _activeAccessToken;
     if (!_canRegister || bearer == null || bearer.isEmpty) return;
 
-    final pairKey = '$bearer:$fcmToken';
-    if (_lastSyncedSessionTokenPair == pairKey) {
+    final installationId =
+        await InstallationIdentityStore(_keyStore).getOrCreate();
+    if (!ref.mounted || !_canRegister) return;
+
+    final pairKey = '$bearer:$fcmToken:$installationId';
+    if (!takeover && _lastSyncedSessionTokenPair == pairKey) {
       return;
     }
 
     for (var attempt = 1; attempt <= 2; attempt++) {
       if (!ref.mounted || !_canRegister) return;
-      _log('Iniciando registro FCM en BFF (intento $attempt/2, token_len=${fcmToken.length})...');
+      _log(
+        'Iniciando registro FCM en BFF (intento $attempt/2, token_len=${fcmToken.length}, takeover=$takeover)...',
+      );
       try {
         await _registrar.registerAndroidToken(
           accessToken: bearer,
           fcmToken: fcmToken,
+          installationId: installationId,
+          takeover: takeover,
         );
         if (!ref.mounted) return;
         _lastSyncedSessionTokenPair = pairKey;
         await _keyStore.write(_lastTokenStorageKey, fcmToken);
         if (!ref.mounted) return;
-        state = state.copyWith(registeredToken: fcmToken, clearLastError: true);
+        state = state.copyWith(
+          registeredToken: fcmToken,
+          clearPendingDeviceTakeoverToken: true,
+          clearLastError: true,
+        );
         _log('Registro FCM en BFF completado (200 OK).');
+        return;
+      } on DeviceTokenConflictException catch (e) {
+        _log(
+          'Registro FCM rechazado (403): conflicto con otro usuario activo; se requiere confirmación explícita.',
+        );
+        if (ref.mounted) {
+          state = state.copyWith(
+            pendingDeviceTakeoverToken: fcmToken,
+            lastError: e.message,
+          );
+        }
         return;
       } on SessionRevokedException catch (e) {
         _log('Registro FCM rechazado por BFF (401 sesión inválida).');

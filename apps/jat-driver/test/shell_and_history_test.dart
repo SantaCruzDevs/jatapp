@@ -123,12 +123,15 @@ class _FakeTokenRegistrar implements DeviceTokenRegistrar {
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   }) async {}
 
   @override
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   }) async {}
 }
 

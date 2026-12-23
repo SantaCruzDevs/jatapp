@@ -38,9 +38,11 @@ class BffDeviceTokenRegistrar implements DeviceTokenRegistrar {
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   }) async {
     _log(
-      'Iniciando registro en BFF POST /api/mobile/device-tokens (token_len=${fcmToken.length}).',
+      'Iniciando registro en BFF POST /api/mobile/device-tokens (token_len=${fcmToken.length}, has_install=${installationId != null}, takeover=$takeover).',
     );
     try {
       final res = await _http
@@ -54,6 +56,8 @@ class BffDeviceTokenRegistrar implements DeviceTokenRegistrar {
               'fcm_token': fcmToken,
               'platform': 'android',
               'device_id': deviceId,
+              'installation_id': ?installationId,
+              if (takeover) 'takeover': true,
             }),
           )
           .timeout(timeout);
@@ -62,6 +66,10 @@ class BffDeviceTokenRegistrar implements DeviceTokenRegistrar {
 
       if (res.statusCode == 401) {
         throw const SessionRevokedException();
+      }
+      if (res.statusCode == 403) {
+        _log('Registro FCM rechazado (403): conflicto o permisos insuficientes.');
+        throw const DeviceTokenConflictException();
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
         _log('Error HTTP al registrar dispositivo en BFF: status=${res.statusCode}.');
@@ -86,6 +94,7 @@ class BffDeviceTokenRegistrar implements DeviceTokenRegistrar {
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   }) async {
     _log(
       'Iniciando desactivación en BFF DELETE /api/mobile/device-tokens (token_len=${fcmToken.length}).',
@@ -100,6 +109,7 @@ class BffDeviceTokenRegistrar implements DeviceTokenRegistrar {
             },
             body: jsonEncode({
               'fcm_token': fcmToken,
+              'installation_id': ?installationId,
             }),
           )
           .timeout(timeout);

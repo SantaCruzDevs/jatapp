@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import '../../../core/storage/secure_session_storage.dart';
 
@@ -99,12 +100,50 @@ abstract interface class DeviceTokenRegistrar {
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   });
 
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   });
+}
+
+/// Identificador estable por instalación de la app en almacenamiento seguro.
+/// Se conserva entre cierres de sesión y cambios de cuenta; solo rota al
+/// reinstalar la app o borrar sus datos.
+class InstallationIdentityStore {
+  InstallationIdentityStore(this._store);
+
+  static const String storageKey = 'jat_driver.install.installation_id.v1';
+  final SecureKeyValueStore _store;
+
+  Future<String> getOrCreate() async {
+    try {
+      final existing = (await _store.read(storageKey))?.trim();
+      if (existing != null && existing.length >= 8) {
+        return existing;
+      }
+    } catch (_) {}
+
+    final generated = _generateUuidV4();
+    try {
+      await _store.write(storageKey, generated);
+    } catch (_) {}
+    return generated;
+  }
+
+  static String _generateUuidV4() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
 }
 
 /// Deduplicador persistente de `event_key` para tolerar entrega `at-least-once`

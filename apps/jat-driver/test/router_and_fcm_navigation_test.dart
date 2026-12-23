@@ -116,12 +116,15 @@ class _FakeRegistrar implements DeviceTokenRegistrar {
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   }) async {}
   @override
   Future<void> registerAndroidToken({
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   }) async {}
 }
 

@@ -144,6 +144,7 @@ class _FakeDeviceTokenRegistrar implements DeviceTokenRegistrar {
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   }) async {}
 
   @override
@@ -151,6 +152,8 @@ class _FakeDeviceTokenRegistrar implements DeviceTokenRegistrar {
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   }) async {}
 }
 

@@ -57,3 +57,11 @@ final class UnauthorizedActionException extends AppException {
     Object? cause,
   ]) : super(code: 'UNAUTHORIZED_ACTION', cause: cause);
 }
+
+final class DeviceTokenConflictException extends AppException {
+  const DeviceTokenConflictException([
+    super.message =
+        'Este dispositivo está asociado a otra cuenta activa de conductor.',
+    Object? cause,
+  ]) : super(code: 'TOKEN_OWNED_BY_OTHER_ACTIVE_USER', cause: cause);
+}

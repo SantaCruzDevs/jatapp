@@ -97,6 +97,8 @@ class _FakePushGateway implements PushMessagingGateway {
 class _FakeDeviceTokenRegistrar implements DeviceTokenRegistrar {
   final List<String> registeredTokens = [];
   final List<String> deactivatedTokens = [];
+  final List<String?> registeredInstallationIds = [];
+  final List<bool> takeoverFlags = [];
   Object? registerError;
   bool throwOnDeactivate = false;
 
@@ -105,17 +107,22 @@ class _FakeDeviceTokenRegistrar implements DeviceTokenRegistrar {
     required String accessToken,
     required String fcmToken,
     String? deviceId,
+    String? installationId,
+    bool takeover = false,
   }) async {
     if (registerError != null) {
       throw registerError!;
     }
     registeredTokens.add('$accessToken:$fcmToken');
+    registeredInstallationIds.add(installationId);
+    takeoverFlags.add(takeover);
   }
 
   @override
   Future<void> deactivateToken({
     required String accessToken,
     required String fcmToken,
+    String? installationId,
   }) async {
     if (throwOnDeactivate) {
       throw const NetworkOrServerException('Sin conexión');
@@ -270,7 +277,7 @@ void main() {
           accessToken: 'jwt_access_secret_123',
           fcmToken: 'forbidden_token_12345',
         ),
-        throwsA(isA<NetworkOrServerException>()),
+        throwsA(isA<DeviceTokenConflictException>()),
       );
 
       await expectLater(
@@ -459,6 +466,45 @@ void main() {
         container.read(notificationControllerProvider).pendingRideId,
         'ride-terminated-1',
       );
+    });
+
+    test('persiste installation_id estable entre logout y re-login y exige confirmación explícita ante 403', () async {
+      final ctrl = container.read(notificationControllerProvider.notifier);
+
+      // 1. Conflicto 403: NO reintenta ni hace takeover silencioso
+      registrar.registerError = const DeviceTokenConflictException();
+      await ctrl.syncForAuthenticatedSession(_sampleSession());
+
+      final conflictState = container.read(notificationControllerProvider);
+      expect(conflictState.registeredToken, isNull);
+      expect(
+        conflictState.pendingDeviceTakeoverToken,
+        'fcm_fake_token_secret_1234567890',
+      );
+      expect(
+        logs.where((l) => l.contains('Iniciando registro FCM en BFF')).length,
+        1,
+      );
+
+      // 2. Confirmación explícita: envía takeover=true con installationId
+      registrar.registerError = null;
+      await ctrl.confirmDeviceTakeover();
+
+      final resolvedState = container.read(notificationControllerProvider);
+      expect(
+        resolvedState.registeredToken,
+        'fcm_fake_token_secret_1234567890',
+      );
+      expect(resolvedState.pendingDeviceTakeoverToken, isNull);
+      expect(registrar.takeoverFlags, [true]);
+      expect(registrar.registeredInstallationIds.first, isNotNull);
+      final firstInstallId = registrar.registeredInstallationIds.first;
+
+      // 3. Tras logout y nuevo login, conserva el mismo installationId
+      await ctrl.deactivateOnSignOut(accessToken: 'jwt_access_secret_123');
+      await ctrl.syncForAuthenticatedSession(_sampleSession());
+      expect(registrar.takeoverFlags.last, isFalse);
+      expect(registrar.registeredInstallationIds.last, firstInstallId);
     });
   });
 }
