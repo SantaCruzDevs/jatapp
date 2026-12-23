@@ -235,9 +235,38 @@ export async function dispatchNotificationOutboxBatch(
   let deactivatedTokens = 0;
 
   for (const event of rows) {
+    // SR-02: Verificar elegibilidad del perfil destinatario antes de despachar
+    const { data: profile, error: profErr } = await supabaseAdmin
+      .from('profiles')
+      .select('id, is_active, token_valid_after')
+      .eq('id', event.target_profile_id)
+      .maybeSingle();
+
+    if (profErr) {
+      failed += 1;
+      await supabaseAdmin.rpc('mark_notification_outbox_result', {
+        p_id: event.id,
+        p_lock_token: event.lock_token,
+        p_success: false,
+        p_error: profErr.message,
+      });
+      continue;
+    }
+
+    if (!profile || profile.is_active !== true) {
+      sent += 1;
+      await supabaseAdmin.rpc('mark_notification_outbox_result', {
+        p_id: event.id,
+        p_lock_token: event.lock_token,
+        p_success: true,
+        p_error: null,
+      });
+      continue;
+    }
+
     const { data: tokens, error: tokenErr } = await supabaseAdmin
       .from('user_device_tokens')
-      .select('id, fcm_token')
+      .select('id, fcm_token, last_seen_at')
       .eq('profile_id', event.target_profile_id)
       .eq('is_active', true);
 
@@ -252,7 +281,34 @@ export async function dispatchNotificationOutboxBatch(
       continue;
     }
 
-    const activeTokens = (tokens ?? []) as Array<{ id: string; fcm_token: string }>;
+    const cutoffMs = profile.token_valid_after
+      ? Date.parse(profile.token_valid_after)
+      : Number.NEGATIVE_INFINITY;
+    const rawTokens = (tokens ?? []) as Array<{
+      id: string;
+      fcm_token: string;
+      last_seen_at?: string | null;
+    }>;
+    const activeTokens: Array<{ id: string; fcm_token: string }> = [];
+
+    for (const tok of rawTokens) {
+      const seenMs = tok.last_seen_at ? Date.parse(tok.last_seen_at) : 0;
+      if (Number.isFinite(cutoffMs) && cutoffMs >= seenMs) {
+        deactivatedTokens += 1;
+        await supabaseAdmin
+          .from('user_device_tokens')
+          .update({
+            is_active: false,
+            revoked_at: new Date().toISOString(),
+            revocation_reason: 'GLOBAL_LOGOUT',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', tok.id);
+        continue;
+      }
+      activeTokens.push({ id: tok.id, fcm_token: tok.fcm_token });
+    }
+
     if (activeTokens.length === 0) {
       sent += 1;
       await supabaseAdmin.rpc('mark_notification_outbox_result', {

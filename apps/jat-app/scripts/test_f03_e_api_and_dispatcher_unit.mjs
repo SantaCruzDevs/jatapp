@@ -192,6 +192,18 @@ try {
       throw new Error(`Unexpected RPC: ${fn}`);
     },
     from: (table) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: (_col, val) => ({
+              maybeSingle: async () => ({
+                data: { id: val, is_active: true, token_valid_after: null },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
       assert.equal(table, 'user_device_tokens');
       return {
         select: () => ({

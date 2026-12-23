@@ -9,11 +9,19 @@ const registerTokenSchema = z.object({
   fcm_token: z.string().trim().min(10, 'Token FCM inválido.'),
   platform: z.string().trim().optional().default('android'),
   device_id: z.string().trim().max(255).optional().nullable(),
+  installation_id: z.string().trim().min(8).max(128).optional().nullable(),
+  takeover: z.boolean().optional().default(false),
 });
 
-const deactivateTokenSchema = z.object({
-  fcm_token: z.string().trim().min(10, 'Token FCM inválido.'),
-});
+const deactivateTokenSchema = z
+  .object({
+    fcm_token: z.string().trim().min(10, 'Token FCM inválido.').optional().nullable(),
+    installation_id: z.string().trim().min(8).max(128).optional().nullable(),
+  })
+  .refine(
+    (v) => Boolean(v.fcm_token || v.installation_id),
+    { message: 'Se requiere fcm_token o installation_id.' }
+  );
 
 async function getUserScopedSupabaseClient(accessToken: string | null, transport: 'bearer' | 'cookie') {
   if (transport === 'bearer' && accessToken) {
@@ -81,11 +89,26 @@ export async function POST(req: NextRequest) {
     p_fcm_token: parsed.data.fcm_token,
     p_platform: 'android',
     p_device_id: parsed.data.device_id ?? null,
+    p_installation_id: parsed.data.installation_id ?? null,
+    p_takeover: parsed.data.takeover,
   });
 
   if (error) {
     const status = error.code === '42501' ? 403 : 400;
-    return NextResponse.json({ error: error.message }, { status });
+    const msgLower = error.message.toLowerCase();
+    const errorCode =
+      status === 403 && msgLower.includes('instalación no coincide')
+        ? 'INSTALLATION_MISMATCH'
+        : status === 403 && msgLower.includes('otro usuario activo')
+          ? 'TOKEN_OWNED_BY_OTHER_ACTIVE_USER'
+          : undefined;
+    return NextResponse.json(
+      {
+        error: error.message,
+        ...(errorCode ? { code: errorCode } : {}),
+      },
+      { status }
+    );
   }
 
   return NextResponse.json({ success: true, data }, { status: 200 });
@@ -119,7 +142,8 @@ export async function DELETE(req: NextRequest) {
 
   const supabaseUser = await getUserScopedSupabaseClient(auth.ctx.accessToken, auth.ctx.transport);
   const { data, error } = await supabaseUser.rpc('deactivate_device_token_atomic', {
-    p_fcm_token: parsed.data.fcm_token,
+    p_fcm_token: parsed.data.fcm_token ?? null,
+    p_installation_id: parsed.data.installation_id ?? null,
   });
 
   if (error) {
