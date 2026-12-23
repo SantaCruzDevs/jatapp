@@ -4,10 +4,10 @@
 > **Protocolo IDP obligatorio:** `BRAIN_BOOT` → `IMPLEMENTATION DISCOVERY` (consultar `IMPLEMENTATION_INVENTORY.md` + código/DB real) → `IMPACT ANALYSIS` → `DESIGN` → `AUTHORIZED IMPLEMENTATION` → `TESTING` → `DOCUMENTATION` → `HANDOFF`.
 
 - **Fecha de generación:** 2026-12-22
-- **Baseline y estado Git confirmado:** Rama `staging` @ `866dd4c309e4d4977d3e34ccad2eb8c937cf5675` (`origin/staging` sincronizada). Cambios locales sin commit únicamente en documentación `AIProjectMemory/` y archivos untracked preexistentes (`apps/jat-driver/`, `BLOCK4A_*`, `lab/`, `scratch/`, `d052_*`).
+- **Baseline y estado Git confirmado:** Rama `staging` @ `27709052e7501210b2ff426b95678be493577cc1` (`origin/staging` sincronizada). Cambios locales sin commit únicamente en documentación `AIProjectMemory/` (incluyendo `FASE07C_POST_PUSH_VALIDATION_REPORT.md`, `FASE07D_REMOTE_STAGING_DISCOVERY.md` y `FASE07D_STAGING_SECURITY_AUDIT.md`) y archivos untracked históricos preservados.
 - **Estado de ambientes:**
-  - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** PostgreSQL 17.12, **`85/85`** migraciones aplicadas (`20261216000001` `D-063` + `20261215000007` `BLOQUE F`).
-  - **Vercel Preview:** `dpl_AuRB6CX4dAkHBqG1HbgsNMnEBYjJ` (`Ready` sobre `7301450`), alias `https://jatapp-git-staging-daniel-murichis-projects.vercel.app/`, tráfico runtime confirmado exclusivamente a `sfasatzcowqwrtgsbagh.supabase.co`.
+  - **Supabase Staging (`sfasatzcowqwrtgsbagh`):** PostgreSQL 17.12, migraciones FASE 07B (`20261222000002..04`) y FASE 07F (`20261223000001..02`) aplicadas.
+  - **Vercel Preview:** `dpl_C6nXBnrncy2t4uw5n9BGWsi2KKKm` (`Ready`), dominio custom `https://staging.motojat.santacruzdevs.com` (`gitBranch: staging`) bajo `ssoProtection = all_except_custom_domains`; `*.vercel.app` sigue protegido por Vercel SSO. **FASE 07D/07E/07F (`PUBLISHING FASE 07F`):** `EnvConfig` endurecido (`PASS`), FCM Lifecycle + Security Remediation + Verificación Temporal + Rollback RB-01 (`PASS`), `88/88` Flutter; token residual `68847f9a-...-f02d` desactivado en Staging (`active_tokens = 0`).
   - **Supabase Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** **NO TOCADOS / INTACTOS (`D-030`)**. Prohibido conectarse o aplicar migraciones en Producción.
 
 ---

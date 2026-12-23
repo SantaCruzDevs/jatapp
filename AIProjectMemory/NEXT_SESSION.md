@@ -1,10 +1,11 @@
 # NEXT_SESSION.md — Punto de Retoma Inmediato
 
 - **Última actualización:** `2026-12-22`
-- **Hash completo de `HEAD`:** `866dd4c309e4d4977d3e34ccad2eb8c937cf5675`
-- **Rama actual:** `staging` (`origin/staging` sincronizada en `866dd4c309e4d4977d3e34ccad2eb8c937cf5675`; archivos untracked preexistentes `apps/jat-driver/`, `lab/`, `scratch/`, `d052_*` preservados fuera del commit)
-- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, **`85/85`** migraciones hasta **`20261215000007_f03_f_driver_support_rpcs.sql`** y **`20261216000001_d063_driver_movil_number_assignment_and_edit.sql`**) + Vercel Preview (`dpl_AuRB6CX4dAkHBqG1HbgsNMnEBYjJ` `Ready` sobre `7301450`); Producción (`kttrzfwgccsukwkgogox`) y `apps/jat-demo` intactos.
+- **Hash completo de `HEAD`:** `27709052e7501210b2ff426b95678be493577cc1`
+- **Rama actual:** `staging` (`origin/staging` sincronizada en `27709052e7501210b2ff426b95678be493577cc1`; archivos untracked históricos preservados)
+- **Entorno verificado:** Supabase Staging (`sfasatzcowqwrtgsbagh`, migraciones hasta `20261222000004`) + Vercel Preview (`dpl_C6nXBnrncy2t4uw5n9BGWsi2KKKm` `Ready`, `https://staging.motojat.santacruzdevs.com` habilitado con `ssoProtection = all_except_custom_domains`, `*.vercel.app` protegido por SSO).
 - **Production (`kttrzfwgccsukwkgogox`) y `apps/jat-demo`:** Intactos (`D-030`).
+- **Limpieza Token Residual Staging (`EXECUTED — PASS`):** [FASE07F_STAGING_TOKEN_CLEANUP_DECISION.md](FASE07F_STAGING_TOKEN_CLEANUP_DECISION.md). Desactivada exclusivamente `68847f9a-...-f02d` (`236ab573-...-7e5e`, `revocation_reason = 'QA_SYNTHETIC_CLEANUP'`) en `public.user_device_tokens`: `total_tokens = 2`, `active_tokens = 0`, `inactive_tokens = 2`, sin afectar cuentas legítimas. Procediendo a commits selectivos y `git push origin staging`.
 
 ---
 

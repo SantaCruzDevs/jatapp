@@ -78,7 +78,7 @@
 
 > **Documento técnico consolidado:** [ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md](ANDROID_DRIVER_AND_ONBOARDING_DISCOVERY.md)
 > **Estado real por ambiente (`2026-12-22`):**
-> - **Local (`apps/jat-driver` + `apps/jat-app`):** `LOCAL_CODE_VERIFIED` — FASE 05 (`PASS`), FASE 07B Bloques 0–4 (`flutter analyze 0`, `flutter test 83/83 PASS`, `tsc`/`eslint`/`next build 45/45`).
+> - **Local (`apps/jat-driver` + `apps/jat-app`):** `LOCAL_CODE_VERIFIED` — FASE 05 (`PASS`), FASE 07B Bloques 0–4 + FASE 07D Bloque M-02 + FASE 07E + FASE 07F (`flutter analyze 0`, `flutter test 88/88 PASS`, `tsc`/`eslint` `0` errores).
 > - **Staging (`sfasatzcowqwrtgsbagh` + `emulator-5554`):** `STAGING_VERIFIED` — FASE 05 Bloque A (`PASS`), FASE 07B migraciones `20261222000002..04` aplicadas, E2E Email/Password + Google OAuth PKCE (`PASS`), FCM + Realtime (`PASS`).
 > - **Vercel Preview (`staging`):** `STAGING_VERIFIED` hasta FASE 06 (`dpl_7zSpVR4WTAjboDginQnXmSu64fz8`, `HEAD b51bcb5`); cambios de FASE 07B aún locales (sin commit/push/deploy).
 > - **Producción (`kttrzfwgccsukwkgogox`):** `PRODUCTION_VERIFICATION = NOT_PERFORMED` (intacta).
