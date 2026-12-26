@@ -6,6 +6,8 @@ import '../../../core/config/env_config.dart';
 import '../../../core/errors/app_exception.dart';
 import '../../../core/errors/error_mapper.dart';
 import '../../../core/storage/secure_session_storage.dart';
+import '../../corporate/data/corporate_bff_service.dart';
+import '../../corporate/data/pending_invitation_store.dart';
 import '../../notifications/application/notification_controller.dart';
 import '../../onboarding/application/onboarding_controller.dart';
 import '../../onboarding/data/onboarding_bff_service.dart';
@@ -35,6 +37,14 @@ final bffAuthServiceProvider = Provider<BffAuthService>((ref) {
   return HttpBffAuthService(env: ref.watch(envConfigProvider));
 });
 
+final corporateBffServiceProvider = Provider<CorporateBffService>((ref) {
+  return HttpCorporateBffService(env: ref.watch(envConfigProvider));
+});
+
+final pendingInvitationStoreProvider = Provider<PendingInvitationStore>((ref) {
+  return PendingInvitationStore(ref.watch(secureKeyStoreProvider));
+});
+
 final authControllerProvider =
     NotifierProvider<AuthController, AuthState>(AuthController.new);
 
@@ -42,10 +52,14 @@ class AuthController extends Notifier<AuthState> {
   StreamSubscription<AuthSessionEvent>? _subscription;
   bool _isSigningOut = false;
   bool _isManualSignIn = false;
+  bool _isRestoringSession = false;
   bool _isProcessingSignedIn = false;
 
   AuthGateway get _gateway => ref.read(authGatewayProvider);
   BffAuthService get _bffAuth => ref.read(bffAuthServiceProvider);
+  CorporateBffService get _corporateBff => ref.read(corporateBffServiceProvider);
+  PendingInvitationStore get _pendingInvites =>
+      ref.read(pendingInvitationStoreProvider);
   SecureSessionStorage get _storage => ref.read(secureStorageProvider);
 
   @override
@@ -59,6 +73,8 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> restoreSession() async {
+    if (_isRestoringSession || _isManualSignIn || _isSigningOut) return;
+    _isRestoringSession = true;
     state = const AuthState.loading();
     try {
       final saved = await _storage.loadTokens();
@@ -89,8 +105,19 @@ class AuthController extends Notifier<AuthState> {
               .syncForAuthenticatedSession(session),
         );
       }
+    } on CorporateCandidateException catch (e) {
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        mustChangePassword: e.mustChangePassword,
+        tokenValidAfter: e.tokenValidAfter,
+        fromInactiveCandidate: false,
+      );
     } on OnboardingCandidateException catch (e) {
-      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        fromInactiveCandidate: true,
+        fallbackMessage: e.message,
+      );
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -102,6 +129,8 @@ class AuthController extends Notifier<AuthState> {
         await _gateway.signOut();
       }
       state = AuthState.unauthenticated(errorMessage: mapped.message);
+    } finally {
+      _isRestoringSession = false;
     }
   }
 
@@ -127,8 +156,19 @@ class AuthController extends Notifier<AuthState> {
               .syncForAuthenticatedSession(session),
         );
       }
+    } on CorporateCandidateException catch (e) {
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        mustChangePassword: e.mustChangePassword,
+        tokenValidAfter: e.tokenValidAfter,
+        fromInactiveCandidate: false,
+      );
     } on OnboardingCandidateException catch (e) {
-      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        fromInactiveCandidate: true,
+        fallbackMessage: e.message,
+      );
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       await _storage.clearAll();
@@ -151,6 +191,121 @@ class AuthController extends Notifier<AuthState> {
       final mapped = ErrorMapper.map(e);
       state = AuthState.unauthenticated(errorMessage: mapped.message);
       return false;
+    }
+  }
+
+  Future<void> handleIncomingInvitationLink(String rawLink) async {
+    final uri = Uri.tryParse(rawLink.trim());
+    if (uri == null) return;
+    final token = PendingInvitationStore.extractTokenFromUri(uri);
+    if (token == null) return;
+
+    await _pendingInvites.saveToken(token);
+
+    if (state.status == AuthStatus.authenticated) {
+      await _pendingInvites.clear();
+      return;
+    }
+
+    final activeTokens = state.activeTokens;
+    if (activeTokens != null &&
+        (state.status == AuthStatus.authenticatedCorporate ||
+            state.status == AuthStatus.onboarding)) {
+      await _resolveCorporateOrInvitation(
+        activeTokens,
+        fromInactiveCandidate: state.status == AuthStatus.onboarding,
+      );
+    }
+  }
+
+  Future<void> _resolveCorporateOrInvitation(
+    PersistedAuthTokens tokens, {
+    bool mustChangePassword = false,
+    DateTime? tokenValidAfter,
+    required bool fromInactiveCandidate,
+    String? fallbackMessage,
+  }) async {
+    final pendingToken = await _pendingInvites.loadValidToken();
+    if (pendingToken != null) {
+      try {
+        await _corporateBff.acceptInvitation(
+          accessToken: tokens.accessToken,
+          invitationToken: pendingToken,
+        );
+        await _pendingInvites.clear();
+      } on CorporateBffException catch (e) {
+        if (e.isTerminalInvitationError) {
+          await _pendingInvites.clear();
+        }
+        await _storage.clearAll();
+        await _gateway.signOut();
+        final msg = e.message.contains('INVITATION_EMAIL_MISMATCH')
+            ? 'El correo autenticado no coincide con la invitación corporativa. Inicie sesión con el correo invitado.'
+            : e.message;
+        state = AuthState.unauthenticated(errorMessage: msg);
+        return;
+      } catch (_) {
+        state = const AuthState.unauthenticated(
+          errorMessage:
+              'No se pudo validar la invitación corporativa con el servidor. Verifique su conexión e intente nuevamente.',
+        );
+        return;
+      }
+    } else if (fromInactiveCandidate) {
+      await _tryEnterOnboardingOrReject(
+        tokens,
+        fallbackMessage:
+            fallbackMessage ?? 'Cuenta elegible para verificación de onboarding.',
+      );
+      return;
+    }
+
+    if (mustChangePassword) {
+      await _storage.saveTokens(tokens);
+      final pendingProfile = CorporateProfileInfo(
+        profileId: tokens.userId,
+        fullName: 'Usuario Corporativo',
+        role: 'CLIENT_USER',
+        isActive: true,
+        mustChangePassword: true,
+        companyId: '',
+        rootCompanyId: '',
+        companyName: '',
+        businessName: '',
+        corporateRole: CorporateRole.requester,
+        ticketAllowed: false,
+        favoriteDriversEnabled: false,
+        tokenValidAfter: tokenValidAfter,
+      );
+      state = AuthState.mustChangePasswordCorporate(
+        CorporateSession(tokens: tokens, profile: pendingProfile),
+      );
+      return;
+    }
+
+    try {
+      final ctx = await _corporateBff.fetchContext(
+        accessToken: tokens.accessToken,
+        mustChangePassword: false,
+        tokenValidAfter: tokenValidAfter,
+      );
+      await _storage.saveTokens(tokens);
+      state = AuthState.authenticatedCorporate(
+        CorporateSession(tokens: tokens, profile: ctx.profile),
+      );
+    } on CorporateBffException catch (e) {
+      if (e.isAuthInvalid || e.isForbidden) {
+        await _storage.clearAll();
+        await _gateway.signOut();
+        state = AuthState.unauthenticated(errorMessage: e.message);
+        return;
+      }
+      state = AuthState.unauthenticated(errorMessage: e.message);
+    } catch (_) {
+      state = const AuthState.unauthenticated(
+        errorMessage:
+            'No se pudo obtener el contexto corporativo. Verifique su conexión e intente nuevamente.',
+      );
     }
   }
 
@@ -229,13 +384,18 @@ class AuthController extends Notifier<AuthState> {
     );
   }
 
-  Future<void> signOut({String? reason}) async {
+  Future<void> signOut({
+    String? reason,
+    bool preservePendingInvitation = false,
+  }) async {
     if (_isSigningOut) return;
     _isSigningOut = true;
-    final accessToken =
-        state.session?.tokens.accessToken ?? state.onboardingTokens?.accessToken;
+    final accessToken = state.activeTokens?.accessToken;
     final logoutId = _generateUuidV4();
     try {
+      if (!preservePendingInvitation) {
+        await _pendingInvites.clear();
+      }
       try {
         await ref
             .read(notificationControllerProvider.notifier)
@@ -289,7 +449,7 @@ class AuthController extends Notifier<AuthState> {
     required String currentPassword,
     required String newPassword,
   }) async {
-    final currentSession = state.session;
+    final currentSession = state.activeSession;
     if (currentSession == null) {
       await signOut(reason: 'Su sesión expiró. Inicie sesión nuevamente.');
       return 'Sesión no disponible.';
@@ -301,8 +461,21 @@ class AuthController extends Notifier<AuthState> {
         currentPassword: currentPassword,
         newPassword: newPassword,
       );
+    } on CorporateCandidateException catch (e) {
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        mustChangePassword: e.mustChangePassword,
+        tokenValidAfter: e.tokenValidAfter,
+        fromInactiveCandidate: false,
+      );
+      return null;
     } on OnboardingCandidateException catch (e) {
-      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        fromInactiveCandidate: true,
+        fallbackMessage: e.message,
+      );
+      return null;
     } catch (e) {
       final mapped = ErrorMapper.map(e);
       if (mapped is SessionRevokedException ||
@@ -330,6 +503,14 @@ class AuthController extends Notifier<AuthState> {
         );
       }
       return null;
+    } on CorporateCandidateException catch (e) {
+      await _resolveCorporateOrInvitation(
+        e.tokens,
+        mustChangePassword: e.mustChangePassword,
+        tokenValidAfter: e.tokenValidAfter,
+        fromInactiveCandidate: false,
+      );
+      return null;
     } catch (_) {
       const msg =
           'Contraseña actualizada. Inicie sesión nuevamente con su nueva contraseña.';
@@ -341,8 +522,14 @@ class AuthController extends Notifier<AuthState> {
   Future<void> _handleSessionEvent(AuthSessionEvent event) async {
     switch (event.type) {
       case AuthSessionEventType.signedIn:
-        if (_isManualSignIn || _isSigningOut || _isProcessingSignedIn) return;
+        if (_isManualSignIn ||
+            _isRestoringSession ||
+            _isSigningOut ||
+            _isProcessingSignedIn) {
+          return;
+        }
         if (state.status == AuthStatus.authenticated ||
+            state.status == AuthStatus.authenticatedCorporate ||
             state.status == AuthStatus.mustChangePassword ||
             state.status == AuthStatus.onboarding) {
           return;
@@ -375,9 +562,17 @@ class AuthController extends Notifier<AuthState> {
                   .syncForAuthenticatedSession(session),
             );
           }
-        } on OnboardingCandidateException catch (e) {
-          await _tryEnterOnboardingOrReject(
+        } on CorporateCandidateException catch (e) {
+          await _resolveCorporateOrInvitation(
             e.tokens,
+            mustChangePassword: e.mustChangePassword,
+            tokenValidAfter: e.tokenValidAfter,
+            fromInactiveCandidate: false,
+          );
+        } on OnboardingCandidateException catch (e) {
+          await _resolveCorporateOrInvitation(
+            e.tokens,
+            fromInactiveCandidate: true,
             fallbackMessage: e.message,
           );
         } catch (e) {
@@ -391,8 +586,7 @@ class AuthController extends Notifier<AuthState> {
       case AuthSessionEventType.signedOut:
       case AuthSessionEventType.sessionExpired:
         if (_isSigningOut) return;
-        final accessToken =
-        state.session?.tokens.accessToken ?? state.onboardingTokens?.accessToken;
+        final accessToken = state.activeTokens?.accessToken;
         unawaited(
           ref
               .read(notificationControllerProvider.notifier)
@@ -417,8 +611,10 @@ class AuthController extends Notifier<AuthState> {
               expiresAtEpochSeconds: event.expiresAtEpochSeconds,
             ),
           );
-          final current = state.session;
-          if (current != null) {
+          if (_isRestoringSession || _isManualSignIn || _isSigningOut) return;
+          final currentDriver = state.session;
+          final currentCorp = state.corporateSession;
+          if (currentDriver != null) {
             try {
               final validated = await _gateway.validateActiveDriverAccount(
                 userId: userId,
@@ -444,10 +640,43 @@ class AuthController extends Notifier<AuthState> {
                 );
               }
             } on OnboardingCandidateException catch (e) {
-      await _tryEnterOnboardingOrReject(e.tokens, fallbackMessage: e.message);
-    } catch (e) {
+              await _resolveCorporateOrInvitation(
+                e.tokens,
+                fromInactiveCandidate: true,
+                fallbackMessage: e.message,
+              );
+            } catch (e) {
               final mapped = ErrorMapper.map(e);
               await signOut(reason: mapped.message);
+            }
+          } else if (currentCorp != null) {
+            final newTokens = PersistedAuthTokens(
+              accessToken: access,
+              refreshToken: refresh,
+              userId: userId,
+              expiresAtEpochSeconds: event.expiresAtEpochSeconds,
+            );
+            if (currentCorp.mustChangePassword) {
+              state = AuthState.mustChangePasswordCorporate(
+                CorporateSession(tokens: newTokens, profile: currentCorp.profile),
+              );
+              return;
+            }
+            try {
+              final ctx = await _corporateBff.fetchContext(
+                accessToken: access,
+                mustChangePassword: false,
+                tokenValidAfter: currentCorp.tokenValidAfter,
+              );
+              state = AuthState.authenticatedCorporate(
+                CorporateSession(tokens: newTokens, profile: ctx.profile),
+              );
+            } on CorporateBffException catch (e) {
+              if (e.isAuthInvalid || e.isForbidden) {
+                await signOut(reason: e.message);
+              }
+            } catch (_) {
+              // Mantener sesión corporativa en memoria ante fallo transitorio de red.
             }
           }
         }

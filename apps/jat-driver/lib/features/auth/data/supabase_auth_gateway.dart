@@ -19,6 +19,28 @@ class OnboardingCandidateException implements Exception {
   String toString() => message;
 }
 
+class CorporateCandidateException implements Exception {
+  const CorporateCandidateException({
+    required this.tokens,
+    required this.mustChangePassword,
+    this.tokenValidAfter,
+  });
+
+  final PersistedAuthTokens tokens;
+  final bool mustChangePassword;
+  final DateTime? tokenValidAfter;
+}
+
+class _CorporateRoleDetected implements Exception {
+  const _CorporateRoleDetected({
+    required this.mustChangePassword,
+    this.tokenValidAfter,
+  });
+
+  final bool mustChangePassword;
+  final DateTime? tokenValidAfter;
+}
+
 class SupabaseAuthGateway implements AuthGateway {
   SupabaseAuthGateway(this._client);
 
@@ -97,6 +119,21 @@ class SupabaseAuthGateway implements AuthGateway {
         tokens: tokens,
         profile: profile,
       );
+    } on _CorporateRoleDetected catch (e) {
+      final session = _client.auth.currentSession;
+      if (session != null && session.refreshToken != null) {
+        throw CorporateCandidateException(
+          tokens: PersistedAuthTokens(
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken!,
+            userId: session.user.id,
+            expiresAtEpochSeconds: session.expiresAt,
+          ),
+          mustChangePassword: e.mustChangePassword,
+          tokenValidAfter: e.tokenValidAfter,
+        );
+      }
+      throw const UnauthorizedRoleException();
     } on AccountInactiveException catch (e) {
       final session = _client.auth.currentSession;
       if (session != null && session.refreshToken != null) {
@@ -165,6 +202,21 @@ class SupabaseAuthGateway implements AuthGateway {
         tokens: tokens,
         profile: profile,
       );
+    } on _CorporateRoleDetected catch (e) {
+      final session = _client.auth.currentSession;
+      if (session != null && session.refreshToken != null) {
+        throw CorporateCandidateException(
+          tokens: PersistedAuthTokens(
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken!,
+            userId: session.user.id,
+            expiresAtEpochSeconds: session.expiresAt,
+          ),
+          mustChangePassword: e.mustChangePassword,
+          tokenValidAfter: e.tokenValidAfter,
+        );
+      }
+      throw const UnauthorizedRoleException();
     } on AccountInactiveException catch (e) {
       final session = _client.auth.currentSession;
       if (session != null && session.refreshToken != null) {
@@ -205,6 +257,12 @@ class SupabaseAuthGateway implements AuthGateway {
         userId: tokens.userId,
         accessToken: tokens.accessToken,
         signOutOnMissingProfile: false,
+      );
+    } on _CorporateRoleDetected catch (e) {
+      throw CorporateCandidateException(
+        tokens: tokens,
+        mustChangePassword: e.mustChangePassword,
+        tokenValidAfter: e.tokenValidAfter,
       );
     } on AccountInactiveException catch (e) {
       throw OnboardingCandidateException(
@@ -254,6 +312,13 @@ class SupabaseAuthGateway implements AuthGateway {
       }
 
       final role = (profileRow['role'] as String? ?? '').toUpperCase();
+      if (role == 'CLIENT_USER') {
+        throw _CorporateRoleDetected(
+          mustChangePassword:
+              profileRow['must_change_password'] as bool? ?? false,
+          tokenValidAfter: tokenValidAfter,
+        );
+      }
       if (role != 'DRIVER') {
         await _safeLocalSignOut();
         throw const UnauthorizedRoleException();

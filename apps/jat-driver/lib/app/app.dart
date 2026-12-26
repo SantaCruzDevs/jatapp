@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,17 +19,38 @@ class JatDriverApp extends ConsumerStatefulWidget {
 
 class _JatDriverAppState extends ConsumerState<JatDriverApp>
     with WidgetsBindingObserver {
+  static const MethodChannel _appLinksChannel =
+      MethodChannel('bo.motojat.jat_driver/app_links');
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    Future.microtask(() {
+    _appLinksChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onLink' && call.arguments is String) {
+        await ref
+            .read(authControllerProvider.notifier)
+            .handleIncomingInvitationLink(call.arguments as String);
+      }
+    });
+    Future.microtask(() async {
       ref.read(driverRidesControllerProvider);
       unawaited(
         ref
             .read(notificationControllerProvider.notifier)
             .initializePushListeners(),
       );
+      try {
+        final initialLink =
+            await _appLinksChannel.invokeMethod<String>('getInitialLink');
+        if (initialLink != null && initialLink.isNotEmpty) {
+          await ref
+              .read(authControllerProvider.notifier)
+              .handleIncomingInvitationLink(initialLink);
+        }
+      } catch (_) {
+        // Ignorar en entornos sin canal nativo (p. ej. widget tests).
+      }
       unawaited(ref.read(authControllerProvider.notifier).restoreSession());
     });
   }

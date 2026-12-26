@@ -9,6 +9,7 @@ import '../features/auth/domain/driver_session.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/must_change_password_screen.dart';
 import '../features/balance/presentation/driver_balance_screen.dart';
+import '../features/corporate/presentation/corporate_home_screen.dart';
 import '../features/history/presentation/driver_history_screen.dart';
 import '../features/home/presentation/driver_home_screen.dart';
 import '../features/notifications/application/notification_controller.dart';
@@ -71,9 +72,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             return null;
           }
           return '/home';
+        case AuthStatus.authenticatedCorporate:
+          if (loc == '/company/home') {
+            return null;
+          }
+          return '/company/home';
       }
     },
     routes: [
+      GoRoute(
+        path: '/company/home',
+        builder: (context, state) => const CorporateHomeScreen(),
+      ),
       GoRoute(
         path: '/splash',
         builder: (context, state) => const _SplashScreen(),
