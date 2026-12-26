@@ -978,21 +978,7 @@ export async function getCorporateRideDetails(
 
     const { data: ride, error: rideErr } = await supabase
       .from('rides')
-      .select(
-        `
-        ${CORPORATE_RIDE_SELECT},
-        driver:drivers (
-          id,
-          movil_number,
-          vehicle_type,
-          vehicle_plate,
-          profile:profiles (
-            full_name,
-            phone
-          )
-        )
-      `
-      )
+      .select(CORPORATE_RIDE_SELECT)
       .eq('id', cleanId)
       .eq('root_company_id_snapshot', rootCompanyId)
       .maybeSingle();
@@ -1060,8 +1046,28 @@ export async function getCorporateRideDetails(
     const effectiveFareStatus =
       row.fare_status === 'quoted' && activeQuote?.is_expired ? 'expired' : (row.fare_status || 'confirmed');
 
+    let assignedDriver: CorporateRideDetails['driver'] = null;
+    if (row.driver_id) {
+      const { data: drvRows } = await supabase.rpc('get_corporate_ride_assigned_driver', {
+        p_ride_id: ride.id,
+      });
+      const drv = Array.isArray(drvRows) ? drvRows[0] : drvRows;
+      if (drv && drv.driver_id) {
+        assignedDriver = {
+          id: drv.driver_id,
+          movil_number: drv.movil_number,
+          vehicle_type: drv.vehicle_type ?? undefined,
+          vehicle_plate: drv.vehicle_plate ?? undefined,
+          profile: {
+            full_name: drv.full_name ?? 'Motoquero asignado',
+          },
+        } as CorporateRideDetails['driver'];
+      }
+    }
+
     const enriched: CorporateRideDetails = {
       ...row,
+      driver: assignedDriver,
       effective_fare_status: effectiveFareStatus,
       active_quote: activeQuote,
       active_reservation: activeReservation,
