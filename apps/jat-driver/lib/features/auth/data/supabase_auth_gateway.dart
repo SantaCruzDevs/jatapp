@@ -356,6 +356,8 @@ class SupabaseAuthGateway implements AuthGateway {
         avatarUrl: profileRow['avatar_url'] as String?,
         tokenValidAfter: tokenValidAfter,
       );
+    } on _CorporateRoleDetected {
+      rethrow;
     } catch (e) {
       if (e is AppException) rethrow;
       throw ErrorMapper.map(e);
