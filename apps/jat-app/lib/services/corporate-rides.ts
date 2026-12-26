@@ -454,13 +454,16 @@ export async function createCorporateRide(
 
     const formattedObservations = `Destinatario: ${recipientName} | Instrucciones: ${instructions} | Solicitante: ${requesterPerson} | Pago: ${paymentMethod}`;
 
-    // 4. Create ride atomically via SECURITY DEFINER RPC (enforces PRIMARY_ADMIN / REQUESTER + matrix direct or branch + LEGACY_SHARED isolation)
+    // 4. Create ride atomically via SECURITY DEFINER RPC (enforces PRIMARY_ADMIN / REQUESTER, contractual fare & Ticket eligibility in PostgreSQL)
     const { data: newRideId, error: createRpcErr } = await supabase.rpc('create_corporate_ride_atomic', {
       p_company_id: targetCompanyId,
       p_pickup_address: authoritativePickup,
       p_destination_address: authoritativeDestination,
       p_observations: formattedObservations,
       p_cargo_description: formattedCargo,
+      p_destination_id: params.destination_id || null,
+      p_payment_method: paymentMethod,
+      p_requester_person: requesterPerson,
     });
 
     if (createRpcErr || !newRideId) {
@@ -515,11 +518,14 @@ export async function createCorporateRide(
       }
     }
 
+    const persistedFareStatus =
+      finalRide.fare_status === 'confirmed' ? ('confirmed' as const) : ('pending_confirmation' as const);
+
     return {
       ride: finalRide,
       error: null,
-      fare_status: fareStatus,
-      is_contractual: fareStatus === 'confirmed',
+      fare_status: persistedFareStatus,
+      is_contractual: persistedFareStatus === 'confirmed',
       matched_destination_label: matchedLabel,
       favorite_assignment: favoriteAssignmentResult,
     };
