@@ -544,6 +544,28 @@ async function main() {
     expectFail(() => psqlAsRole('service_role', { role: 'service_role' }, `SELECT public.assign_ride_driver_atomic('${r6}', '${d2}');`), /permission denied|42501/i, 'regression Bloque B service_role rejected');
 
     // =========================================================================
+    // 5B. FASE 08 Bloque 4B Hardening: confirm_ride_fare_atomic disabled,
+    //     quote_ride_fare_atomic RBAC, and existing RPCs preserved
+    // =========================================================================
+    const MIG_F08_B4B = path.join(APP_DIR, 'supabase', 'migrations', '20261226000001_f08_b4b_quotation_acceptance_and_reservations.sql');
+    psql(`ALTER TABLE public.rides ADD COLUMN IF NOT EXISTS root_company_id_snapshot UUID;`, DB);
+    psql(fs.readFileSync(MIG_F08_B4B, 'utf8'), DB);
+
+    // confirm_ride_fare_atomic must now fail even for OPERATOR and SUPERVISOR
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000005'), `SELECT public.confirm_ride_fare_atomic('${r6}', 30);`), /permission denied|42501/i, 'B4B confirm_ride_fare_atomic disabled for operator');
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000003'), `SELECT public.confirm_ride_fare_atomic('${r6}', 30);`), /permission denied|42501/i, 'B4B confirm_ride_fare_atomic disabled for supervisor');
+
+    // quote_ride_fare_atomic enforces Central roles
+    expectFail(() => psqlAsRole('anon', { role: 'anon' }, `SELECT public.quote_ride_fare_atomic('${r6}', 30);`), /permission denied|42501/i, 'B4B quote anon');
+    expectFail(() => psqlAsRole('service_role', { role: 'service_role' }, `SELECT public.quote_ride_fare_atomic('${r6}', 30);`), /permission denied|42501/i, 'B4B quote service_role');
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000007'), `SELECT public.quote_ride_fare_atomic('${r6}', 30);`), /42501|rol no autorizado/i, 'B4B quote driver');
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000010'), `SELECT public.quote_ride_fare_atomic('${r6}', 30);`), /42501|rol no autorizado/i, 'B4B quote client_user');
+
+    // Existing D-039 & RBAC on assign_corporate_favorite_driver_atomic / reassign_ride_driver_atomic preserved
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000011'), `SELECT public.assign_corporate_favorite_driver_atomic('${r6}', '${d3}');`), /42501|sucursal no asignada/i, 'B4B fav requester unassigned branch');
+    expectFail(() => psqlAsRole('authenticated', claim('10000000-0000-0000-0000-000000000007'), `SELECT public.reassign_ride_driver_atomic('${r1}', '${d2}', 'OTRO', 'Test');`), /42501|rol no autorizado/i, 'B4B reassign driver rejected');
+
+    // =========================================================================
     // 6. DB_RB: Exact Rollback Verification (1:1 definition, owner, search_path, ACL)
     // =========================================================================
     initDisposableDb(DB_RB);

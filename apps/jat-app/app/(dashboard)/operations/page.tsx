@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Topbar from '@/components/layout/Topbar';
-import { getRides, createRide, assignDriverToRide, updateRideStatus, approveSurcharge, rejectSurcharge, reassignRideDriver, confirmRideFare, RideWithDetails } from '@/lib/services/rides';
+import { getRides, createRide, assignDriverToRide, updateRideStatus, approveSurcharge, rejectSurcharge, reassignRideDriver, quoteRideFare, RideWithDetails } from '@/lib/services/rides';
 import { isRideTicketEligible, cancelDigitalTicket } from '@/lib/services/tickets';
 import { getUserPermissions } from '@/lib/services/permissions';
 import { findCustomerByPhone, createCustomer, CustomerWithCompany, searchUnifiedRequesters, UnifiedRequesterItem } from '@/lib/services/customers';
@@ -1440,8 +1440,8 @@ export default function OperationsPage() {
     setErrorMsg(null);
 
     if (newStatus === 'ontheway') {
-      if (ride.fare_status === 'pending_confirmation') {
-        setErrorMsg(`No se puede iniciar la carrera ${ride.ride_code}: La tarifa está pendiente de cotización y confirmación por Central.`);
+      if (ride.fare_status && ride.fare_status !== 'confirmed') {
+        setErrorMsg(`No se puede iniciar la carrera ${ride.ride_code}: La tarifa debe estar confirmada/aceptada por el cliente (estado actual: ${ride.fare_status}).`);
         return;
       }
       if (Number(ride.total_fare) <= 0) {
@@ -1525,7 +1525,7 @@ export default function OperationsPage() {
     }
 
     const confirmed = window.confirm(
-      `¿Confirma cotizar y fijar la tarifa de la carrera ${selectedRideForDetail.ride_code} en Bs. ${parsedFare.toFixed(2)}?\n\nEsta acción registrará la tarifa en el sistema y permitirá iniciar el viaje.`
+      `¿Confirma emitir la cotización de la carrera ${selectedRideForDetail.ride_code} por Bs. ${parsedFare.toFixed(2)} (vigencia 10 min)?\n\nEl cliente deberá aceptar o rechazar esta tarifa antes de asignar o iniciar el viaje.`
     );
     if (!confirmed) return;
 
@@ -1533,24 +1533,19 @@ export default function OperationsPage() {
       setIsConfirmingFare(true);
       setQuoteFareError(null);
 
-      const res = await confirmRideFare(selectedRideForDetail.id, parsedFare);
+      const res = await quoteRideFare(selectedRideForDetail.id, parsedFare, 10);
       if (!res.success) {
-        setQuoteFareError(res.error || 'Error al confirmar la tarifa.');
+        setQuoteFareError(res.error || 'Error al emitir la cotización.');
         return;
       }
 
-      setSuccessMsg(`Tarifa de la carrera ${selectedRideForDetail.ride_code} confirmada exitosamente en Bs. ${parsedFare.toFixed(2)}.`);
-
-      const newInitial = res.initial_fare ?? parsedFare;
-      const newTotal = res.total_fare ?? parsedFare;
+      setSuccessMsg(`Cotización de Bs. ${parsedFare.toFixed(2)} emitida para ${selectedRideForDetail.ride_code}. Esperando aceptación del cliente.`);
 
       setSelectedRideForDetail((prev) =>
         prev
           ? {
               ...prev,
-              initial_fare: newInitial,
-              total_fare: newTotal,
-              fare_status: 'confirmed',
+              fare_status: 'quoted',
             }
           : null
       );
@@ -1560,9 +1555,7 @@ export default function OperationsPage() {
           r.id === selectedRideForDetail.id
             ? {
                 ...r,
-                initial_fare: newInitial,
-                total_fare: newTotal,
-                fare_status: 'confirmed',
+                fare_status: 'quoted',
               }
             : r
         )
@@ -2741,9 +2734,15 @@ export default function OperationsPage() {
                 <p className="text-slate-300">Forma de Pago: <strong className="text-white">{selectedRideForDetail.payment_method || 'Efectivo'}</strong></p>
                 <p className="text-[#FDDE12] font-bold text-sm">
                   Tarifa Total:{' '}
-                  {selectedRideForDetail.fare_status === 'pending_confirmation' ? (
+                  {selectedRideForDetail.fare_status && selectedRideForDetail.fare_status !== 'confirmed' ? (
                     <span className="text-amber-400 italic text-xs font-normal">
-                      [ Pendiente de cotización ]
+                      {selectedRideForDetail.fare_status === 'quoted'
+                        ? '[ Cotizada — Esperando cliente ]'
+                        : selectedRideForDetail.fare_status === 'expired'
+                          ? '[ Cotización vencida ]'
+                          : selectedRideForDetail.fare_status === 'rejected'
+                            ? '[ Cotización rechazada ]'
+                            : '[ Pendiente de cotización ]'}
                     </span>
                   ) : (
                     `Bs. ${Number(selectedRideForDetail.total_fare).toFixed(2)}`
@@ -2771,23 +2770,35 @@ export default function OperationsPage() {
               </div>
             </div>
 
-            {/* PENDING FARE CONFIRMATION SECTION (MÓDULO A & B) */}
-            {selectedRideForDetail.fare_status === 'pending_confirmation' && (
+            {/* PENDING FARE QUOTATION SECTION (BLOQUE 4B) */}
+            {(selectedRideForDetail.fare_status === 'pending_confirmation' ||
+              selectedRideForDetail.fare_status === 'quoted' ||
+              selectedRideForDetail.fare_status === 'expired') && (
               <div className="p-4 bg-amber-500/10 border-2 border-amber-500/60 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-5 h-5 text-[#FDDE12] animate-pulse flex-shrink-0" />
                     <div>
                       <h4 className="font-bold text-[#FDDE12] text-xs uppercase tracking-wide">
-                        Tarifa Pendiente de Cotización
+                        {selectedRideForDetail.fare_status === 'quoted'
+                          ? 'Cotización Emitida — Esperando Aprobación Cliente'
+                          : selectedRideForDetail.fare_status === 'expired'
+                            ? 'Cotización Vencida — Recotizar'
+                            : 'Tarifa Pendiente de Cotización'}
                       </h4>
                       <p className="text-[11px] text-amber-200/90">
-                        Esta carrera fue solicitada sin tarifa configurada. El operador debe ingresar y confirmar la tarifa acordada antes de que el motoquero pueda iniciar el viaje.
+                        {selectedRideForDetail.fare_status === 'quoted'
+                          ? 'El cliente tiene hasta 10 minutos para aceptar o rechazar. Puedes emitir una nueva cotización si es necesario.'
+                          : 'Ingresa la tarifa propuesta. El cliente deberá aceptarla antes de poder asignar o iniciar la carrera.'}
                       </p>
                     </div>
                   </div>
                   <span className="px-2 py-0.5 bg-amber-500/20 text-[#FDDE12] border border-amber-400 text-[10px] font-extrabold rounded uppercase">
-                    COTIZACIÓN PENDIENTE
+                    {selectedRideForDetail.fare_status === 'quoted'
+                      ? 'ESPERANDO CLIENTE'
+                      : selectedRideForDetail.fare_status === 'expired'
+                        ? 'VENCIDA'
+                        : 'POR COTIZAR'}
                   </span>
                 </div>
 
@@ -2795,7 +2806,7 @@ export default function OperationsPage() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <label className="text-[11px] text-slate-300 font-medium block">
-                        Tarifa Base Acordada (Bs.):
+                        Tarifa Propuesta (Bs.):
                       </label>
                       <span className="text-[10px] text-slate-500">
                         Ruta: {selectedRideForDetail.pickup_address} → {selectedRideForDetail.destination_address}
@@ -2820,7 +2831,7 @@ export default function OperationsPage() {
                         className="py-1.5 px-3 bg-[#FDDE12] hover:bg-yellow-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {isConfirmingFare ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                        <span>Confirmar Tarifa</span>
+                        <span>{selectedRideForDetail.fare_status === 'quoted' ? 'Recotizar' : 'Enviar Cotización'}</span>
                       </button>
                     </div>
                   </div>
@@ -3878,11 +3889,19 @@ function RideCard({
         </button>
       )}
 
-      {/* Fare Pending Confirmation Alert Badge (MÓDULO A) */}
-      {ride.fare_status === 'pending_confirmation' && (
-        <div className="px-2 py-1 bg-amber-500/20 border border-amber-400/70 text-[#FDDE12] text-[10px] font-extrabold rounded-md flex items-center gap-1.5 animate-pulse shadow-sm">
+      {/* Fare Quotation Status Alert Badge (BLOQUE 4B) */}
+      {ride.fare_status && ride.fare_status !== 'confirmed' && (
+        <div className="px-2 py-1 bg-amber-500/20 border border-amber-400/70 text-[#FDDE12] text-[10px] font-extrabold rounded-md flex items-center gap-1.5 shadow-sm">
           <AlertTriangle className="w-3.5 h-3.5 text-[#FDDE12] flex-shrink-0" />
-          <span className="tracking-wide uppercase">TARIFA PENDIENTE DE COTIZACIÓN</span>
+          <span className="tracking-wide uppercase">
+            {ride.fare_status === 'quoted'
+              ? 'ESPERANDO APROBACIÓN CLIENTE'
+              : ride.fare_status === 'expired'
+                ? 'COTIZACIÓN VENCIDA — RECOTIZAR'
+                : ride.fare_status === 'rejected'
+                  ? 'COTIZACIÓN RECHAZADA'
+                  : 'TARIFA PENDIENTE DE COTIZACIÓN'}
+          </span>
         </div>
       )}
 
@@ -3920,9 +3939,9 @@ function RideCard({
         )}
 
         <div className="font-bold text-white font-mono">
-          {ride.fare_status === 'pending_confirmation' ? (
+          {ride.fare_status && ride.fare_status !== 'confirmed' ? (
             <span className="text-amber-300 italic text-[10px] font-sans">
-              Por cotizar
+              {ride.fare_status === 'quoted' ? 'Esperando cliente' : ride.fare_status === 'expired' ? 'Vencida' : 'Por cotizar'}
             </span>
           ) : (
             `Bs. ${Number(ride.total_fare).toFixed(2)}`
@@ -3943,7 +3962,9 @@ function RideCard({
           {ride.status === 'pending' && onAssign && (
             <button
               onClick={onAssign}
-              className="px-2 py-1 bg-sky-500 hover:bg-sky-400 text-white font-bold rounded text-[10px]"
+              disabled={Boolean(ride.fare_status && ride.fare_status !== 'confirmed')}
+              title={ride.fare_status && ride.fare_status !== 'confirmed' ? 'Requiere aceptación de tarifa por el cliente' : 'Asignar motoquero'}
+              className="px-2 py-1 bg-sky-500 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold rounded text-[10px]"
             >
               Asignar
             </button>
@@ -3952,8 +3973,8 @@ function RideCard({
           {ride.status === 'assigned' && onStartOnTheWay && (
             <button
               onClick={onStartOnTheWay}
-              disabled={ride.fare_status === 'pending_confirmation' || Number(ride.total_fare) <= 0}
-              title={ride.fare_status === 'pending_confirmation' ? 'Tarifa pendiente de cotización por Central' : 'Iniciar carrera'}
+              disabled={(ride.fare_status && ride.fare_status !== 'confirmed') || Number(ride.total_fare) <= 0}
+              title={ride.fare_status && ride.fare_status !== 'confirmed' ? 'Tarifa pendiente de confirmación por el cliente' : 'Iniciar carrera'}
               className="px-2 py-1 bg-purple-500 hover:bg-purple-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold rounded text-[10px]"
             >
               En Camino

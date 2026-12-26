@@ -69,6 +69,53 @@ export default function CompanyRidesList({
   const [rangeTo, setRangeTo] = useState<string>(defaultLaPazDate);
 
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [respondingRideId, setRespondingRideId] = useState<string | null>(null);
+  const [quoteActionMsg, setQuoteActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleQuoteResponse = async (
+    rideId: string,
+    quoteId: string,
+    decision: 'ACCEPT' | 'REJECT'
+  ) => {
+    try {
+      setRespondingRideId(rideId);
+      setQuoteActionMsg(null);
+      const res = await fetch(`/api/company/rides/${rideId}/quote-response`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quote_id: quoteId,
+          decision,
+          reason: decision === 'REJECT' ? 'Rechazada por el cliente desde portal web' : undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setQuoteActionMsg({
+          type: 'error',
+          text: json.error || 'No se pudo procesar su respuesta a la cotización.',
+        });
+      } else {
+        setQuoteActionMsg({
+          type: 'success',
+          text:
+            decision === 'ACCEPT'
+              ? json.assigned_on_accept
+                ? `Cotización aceptada y Móvil #${json.movil_number} asignado automáticamente.`
+                : 'Cotización aceptada. Central asignará un motoquero a la brevedad.'
+              : 'Cotización rechazada y carrera cancelada.',
+        });
+      }
+      await fetchFilteredRides({ targetPage: page });
+    } catch (err: unknown) {
+      setQuoteActionMsg({
+        type: 'error',
+        text: (err as Error)?.message || 'Error de conexión al responder la cotización.',
+      });
+    } finally {
+      setRespondingRideId(null);
+    }
+  };
 
   const fetchFilteredRides = async (overrides?: {
     targetPage?: number;
@@ -500,6 +547,20 @@ export default function CompanyRidesList({
             <span>{errorMsg}</span>
           </div>
         )}
+
+        {quoteActionMsg && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
+              quoteActionMsg.type === 'success'
+                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+            <span>{quoteActionMsg.text}</span>
+          </div>
+        )}
       </div>
 
       {/* Rides Table / List */}
@@ -617,16 +678,56 @@ export default function CompanyRidesList({
                     </div>
                   </div>
 
-                  <div className="border-t border-[#334155]/60 pt-2 flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">Total Tarifa:</span>
-                    {ride.fare_status === 'pending_confirmation' ? (
-                      <span className="text-xs font-bold text-amber-400 font-mono">
-                        Por cotizar
-                      </span>
-                    ) : (
-                      <span className="text-sm font-bold font-mono text-[#FDDE12]">
-                        Bs. {Number(ride.total_fare).toFixed(2)}
-                      </span>
+                  <div className="border-t border-[#334155]/60 pt-2 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400">Total Tarifa:</span>
+                      {(ride.effective_fare_status || ride.fare_status) === 'pending_confirmation' ? (
+                        <span className="text-xs font-bold text-amber-400 font-mono">
+                          Por cotizar
+                        </span>
+                      ) : (ride.effective_fare_status || ride.fare_status) === 'quoted' && ride.active_quote ? (
+                        <span className="text-sm font-bold font-mono text-[#FDDE12]">
+                          Cotizada: Bs. {Number(ride.active_quote.proposed_fare).toFixed(2)}
+                        </span>
+                      ) : (ride.effective_fare_status || ride.fare_status) === 'expired' ? (
+                        <span className="text-xs font-bold text-rose-400 font-mono">
+                          Cotización vencida
+                        </span>
+                      ) : (ride.effective_fare_status || ride.fare_status) === 'rejected' ? (
+                        <span className="text-xs font-bold text-rose-400 font-mono">
+                          Cotización rechazada
+                        </span>
+                      ) : (
+                        <span className="text-sm font-bold font-mono text-[#FDDE12]">
+                          Bs. {Number(ride.total_fare).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+
+                    {(ride.effective_fare_status || ride.fare_status) === 'quoted' && ride.active_quote && (
+                      <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-400/40 space-y-2">
+                        <p className="text-[11px] text-amber-200">
+                          Central cotizó <strong>Bs. {Number(ride.active_quote.proposed_fare).toFixed(2)}</strong>. Acepta o rechaza para continuar:
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={respondingRideId === ride.id}
+                            onClick={() => handleQuoteResponse(ride.id, ride.active_quote!.id, 'ACCEPT')}
+                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-[11px]"
+                          >
+                            {respondingRideId === ride.id ? 'Procesando...' : 'Aceptar Tarifa'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={respondingRideId === ride.id}
+                            onClick={() => handleQuoteResponse(ride.id, ride.active_quote!.id, 'REJECT')}
+                            className="py-1.5 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 disabled:opacity-50 text-rose-200 font-bold text-[11px]"
+                          >
+                            Rechazar
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
                 </div>

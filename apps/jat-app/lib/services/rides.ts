@@ -599,27 +599,78 @@ export async function getRideReassignments(params?: {
 }
 
 /**
- * Invokes the atomic RPC confirm_ride_fare_atomic to confirm a pending fare.
+ * Invokes the atomic RPC quote_ride_fare_atomic to issue a client-facing quote (max 10 min TTL).
  */
-export async function confirmRideFare(
+export async function quoteRideFare(
   rideId: string,
-  newFare: number
-): Promise<{ success: boolean; error?: string; ride_code?: string; total_fare?: number; initial_fare?: number }> {
+  proposedFare: number,
+  expiresInMinutes: number = 10
+): Promise<{
+  success: boolean;
+  error?: string;
+  ride_id?: string;
+  quote_id?: string;
+  proposed_fare?: number;
+  fare_status?: string;
+  expires_at?: string;
+}> {
   try {
     const supabase = createClient();
-    const { data, error } = await supabase.rpc('confirm_ride_fare_atomic', {
+    const { data, error } = await supabase.rpc('quote_ride_fare_atomic', {
       p_ride_id: rideId,
-      p_new_fare: newFare
+      p_proposed_fare: proposedFare,
+      p_expires_in_minutes: expiresInMinutes,
+      p_quote_source: 'MANUAL_OPERATOR',
     });
 
     if (error) {
-      console.error('Error invoking confirm_ride_fare_atomic:', error);
+      console.error('Error invoking quote_ride_fare_atomic:', error);
       return { success: false, error: error.message };
     }
 
-    return data as { success: boolean; error?: string; ride_code?: string; total_fare?: number; initial_fare?: number };
-  } catch (err: any) {
-    console.error('Unexpected error in confirmRideFare:', err);
-    return { success: false, error: err?.message || 'Error inesperado al confirmar la tarifa' };
+    return data as {
+      success: boolean;
+      error?: string;
+      ride_id?: string;
+      quote_id?: string;
+      proposed_fare?: number;
+      fare_status?: string;
+      expires_at?: string;
+    };
+  } catch (err: unknown) {
+    console.error('Unexpected error in quoteRideFare:', err);
+    return {
+      success: false,
+      error: (err as Error)?.message || 'Error inesperado al emitir la cotización',
+    };
+  }
+}
+
+/**
+ * Invokes release_driver_quote_reservation_atomic for exceptional Central release with mandatory reason.
+ */
+export async function releaseDriverQuoteReservation(
+  rideId: string,
+  reason: string
+): Promise<{ success: boolean; error?: string; status?: string }> {
+  try {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc('release_driver_quote_reservation_atomic', {
+      p_ride_id: rideId,
+      p_reason: reason,
+    });
+
+    if (error) {
+      console.error('Error invoking release_driver_quote_reservation_atomic:', error);
+      return { success: false, error: error.message };
+    }
+
+    return data as { success: boolean; error?: string; status?: string };
+  } catch (err: unknown) {
+    console.error('Unexpected error in releaseDriverQuoteReservation:', err);
+    return {
+      success: false,
+      error: (err as Error)?.message || 'Error inesperado al liberar la reserva',
+    };
   }
 }

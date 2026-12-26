@@ -149,10 +149,12 @@ export async function POST(request: NextRequest) {
         successMessage = `Carrera ${ride.ride_code} registrada exitosamente con tarifa contractual pactada Bs. ${Number(ride.total_fare).toFixed(2)}. Pendiente de despacho por Central.`;
       }
     } else {
-      if (favorite_assignment?.fare_pending) {
-        successMessage = `Carrera ${ride.ride_code} registrada con ruta fuera de convenio. Su preferencia por Móvil #${favorite_assignment.movil_number} fue anotada. La Central cotizará la tarifa antes de iniciar el viaje.`;
+      if (favorite_assignment?.reserved) {
+        successMessage = `Carrera ${ride.ride_code} registrada con ruta fuera de convenio. Reserva temporal (10 min) para Móvil #${favorite_assignment.movil_number} registrada. La Central cotizará la tarifa para su aceptación.`;
+      } else if (favorite_assignment && !favorite_assignment.reserved) {
+        successMessage = `Carrera ${ride.ride_code} registrada con ruta fuera de convenio. El motoquero favorito seleccionado no pudo reservarse en este momento; la Central asignará un móvil tras su aceptación de tarifa.`;
       } else {
-        successMessage = `Carrera ${ride.ride_code} registrada exitosamente con tarifa pendiente de cotización por Central. Un operador cotizará la tarifa antes de iniciar el servicio.`;
+        successMessage = `Carrera ${ride.ride_code} registrada exitosamente con tarifa pendiente de cotización por Central. Un operador cotizará la tarifa para su aceptación.`;
       }
     }
 

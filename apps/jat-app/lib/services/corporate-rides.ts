@@ -55,10 +55,12 @@ export interface CreateCorporateRideParams {
 export interface FavoriteAssignmentResult {
   success: boolean;
   assigned: boolean;
+  reserved?: boolean;
   fare_pending?: boolean;
   driver_id?: string;
   movil_number?: number;
   driver_name?: string;
+  reservation_expires_at?: string;
   reason?: string;
   message?: string;
   error?: string;
@@ -80,6 +82,7 @@ export const CORPORATE_RIDE_PUBLIC_COLUMNS = [
   'status',
   'priority',
   'fare_status',
+  'active_quote_id',
   'initial_fare',
   'wait_time_minutes',
   'wait_time_cost',
@@ -95,10 +98,30 @@ export const CORPORATE_RIDE_PUBLIC_COLUMNS = [
 ] as const;
 
 export const CORPORATE_RIDE_SELECT =
-  'id, ride_code, company_id, root_company_id_snapshot, customer_id, driver_id, requester_company, requester_person, pickup_address, destination_address, cargo_description, observations, status, priority, fare_status, initial_fare, wait_time_minutes, wait_time_cost, surcharge_amount, surcharge_reason, surcharge_status, total_fare, payment_method, cancelled_at, cancellation_reason, created_at, updated_at' as const;
+  'id, ride_code, company_id, root_company_id_snapshot, customer_id, driver_id, requester_company, requester_person, pickup_address, destination_address, cargo_description, observations, status, priority, fare_status, active_quote_id, initial_fare, wait_time_minutes, wait_time_cost, surcharge_amount, surcharge_reason, surcharge_status, total_fare, payment_method, cancelled_at, cancellation_reason, created_at, updated_at' as const;
+
+export interface ActiveQuoteProjection {
+  id: string;
+  quote_source: 'MANUAL_OPERATOR' | 'AUTOMATIC_MAP' | string;
+  proposed_fare: number;
+  quote_status: 'PENDING_RESPONSE' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'SUPERSEDED' | string;
+  expires_at: string;
+  created_at: string;
+  responded_at: string | null;
+  is_expired: boolean;
+}
+
+export interface ActiveReservationProjection {
+  id: string;
+  driver_id: string;
+  status: string;
+  reservation_expires_at: string;
+  is_expired: boolean;
+}
 
 export type CorporateRideProjection = Omit<Ride, 'created_by' | 'cancelled_by'> & {
   root_company_id_snapshot?: string | null;
+  active_quote_id?: string | null;
 };
 
 export interface CreateCorporateRideResult {
@@ -112,6 +135,9 @@ export interface CreateCorporateRideResult {
 
 export interface CorporateRideDetails extends CorporateRideProjection {
   root_company_id_snapshot?: string | null;
+  effective_fare_status?: string;
+  active_quote?: ActiveQuoteProjection | null;
+  active_reservation?: ActiveReservationProjection | null;
   operational_unit_type?: 'MATRIX' | 'BRANCH';
   driver?: {
     id: string;
@@ -213,30 +239,38 @@ export async function getCorporatePortalContext(
   let favoriteDrivers: CompanyFavoriteDriver[] = [];
 
   if (favoriteDriversEnabled) {
-    const { data: favsData } = await supabase
-      .from('company_favorite_drivers')
-      .select(`
-        *,
-        driver:drivers (
-          id,
-          movil_number,
-          vehicle_type,
-          vehicle_plate,
-          status,
-          profile:profiles (
-            full_name,
-            phone
-          )
-        )
-      `)
-      .eq('company_id', company.id)
-      .eq('is_active', true);
+    const { data: availRows, error: availErr } = await supabase.rpc(
+      'get_corporate_favorite_drivers_availability',
+      { p_company_id: company.id }
+    );
 
-    if (favsData) {
-      // Exclude drivers who are inactive or given 'baja'
-      favoriteDrivers = (favsData as unknown as CompanyFavoriteDriver[]).filter(
-        (f) => f.driver && f.driver.status !== 'baja'
-      );
+    if (!availErr && Array.isArray(availRows)) {
+      favoriteDrivers = availRows.map((row: {
+        driver_id: string;
+        movil_number: number;
+        full_name: string;
+        vehicle_type: string;
+        vehicle_plate: string;
+        is_eligible_now: boolean;
+      }) => ({
+        id: row.driver_id,
+        company_id: company.id,
+        driver_id: row.driver_id,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        is_eligible_now: Boolean(row.is_eligible_now),
+        driver: {
+          id: row.driver_id,
+          movil_number: row.movil_number,
+          vehicle_type: row.vehicle_type,
+          vehicle_plate: row.vehicle_plate,
+          status: row.is_eligible_now ? 'available' : 'busy',
+          profile: {
+            full_name: row.full_name,
+            phone: null,
+          },
+        },
+      })) as unknown as CompanyFavoriteDriver[];
     }
   }
 
@@ -677,14 +711,76 @@ export async function getCompanyRides(
       }
     }
 
-    const enriched = rows.map((r) => ({
-      ...r,
-      corporate_ticket: ticketMap.get(r.id) || null,
-      operational_unit_type:
-        r.company_id && r.root_company_id_snapshot && r.company_id === r.root_company_id_snapshot
-          ? ('MATRIX' as const)
-          : ('BRANCH' as const),
-    }));
+    const quoteMap = new Map<string, ActiveQuoteProjection>();
+    const activeQuoteIds = rows
+      .map((r) => r.active_quote_id)
+      .filter((qid): qid is string => typeof qid === 'string' && qid.length > 0);
+    const nowMs = Date.now();
+
+    if (activeQuoteIds.length > 0) {
+      const { data: quoteRows } = await supabase
+        .from('ride_quotes')
+        .select('id, ride_id, quote_source, proposed_fare, quote_status, expires_at, created_at, responded_at')
+        .in('id', activeQuoteIds);
+
+      if (quoteRows) {
+        for (const q of quoteRows) {
+          const expiresMs = Date.parse(q.expires_at);
+          const isExpired =
+            q.quote_status === 'EXPIRED' ||
+            (q.quote_status === 'PENDING_RESPONSE' && !Number.isNaN(expiresMs) && expiresMs <= nowMs);
+          quoteMap.set(q.id, {
+            id: q.id,
+            quote_source: q.quote_source,
+            proposed_fare: Number(q.proposed_fare),
+            quote_status: q.quote_status,
+            expires_at: q.expires_at,
+            created_at: q.created_at,
+            responded_at: q.responded_at,
+            is_expired: isExpired,
+          });
+        }
+      }
+    }
+
+    const reservationMap = new Map<string, ActiveReservationProjection>();
+    if (rideIds.length > 0) {
+      const { data: resRows } = await supabase
+        .from('driver_quote_reservations')
+        .select('id, ride_id, driver_id, status, reservation_expires_at')
+        .in('ride_id', rideIds)
+        .eq('status', 'ACTIVE');
+
+      if (resRows) {
+        for (const res of resRows) {
+          const resExpMs = Date.parse(res.reservation_expires_at);
+          reservationMap.set(res.ride_id, {
+            id: res.id,
+            driver_id: res.driver_id,
+            status: res.status,
+            reservation_expires_at: res.reservation_expires_at,
+            is_expired: !Number.isNaN(resExpMs) && resExpMs <= nowMs,
+          });
+        }
+      }
+    }
+
+    const enriched = rows.map((r) => {
+      const activeQuote = r.active_quote_id ? quoteMap.get(r.active_quote_id) || null : null;
+      const effectiveFareStatus =
+        r.fare_status === 'quoted' && activeQuote?.is_expired ? 'expired' : (r.fare_status || 'confirmed');
+      return {
+        ...r,
+        effective_fare_status: effectiveFareStatus,
+        active_quote: activeQuote,
+        active_reservation: reservationMap.get(r.id) || null,
+        corporate_ticket: ticketMap.get(r.id) || null,
+        operational_unit_type:
+          r.company_id && r.root_company_id_snapshot && r.company_id === r.root_company_id_snapshot
+            ? ('MATRIX' as const)
+            : ('BRANCH' as const),
+      };
+    });
 
     const totalCount = count ?? enriched.length;
     const totalPages = totalCount === 0 ? 1 : Math.ceil(totalCount / pageSize);
@@ -911,8 +1007,58 @@ export async function getCorporateRideDetails(
       .maybeSingle();
 
     const row = ride as unknown as CorporateRideDetails;
+    let activeQuote: ActiveQuoteProjection | null = null;
+    if (row.active_quote_id) {
+      const { data: q } = await supabase
+        .from('ride_quotes')
+        .select('id, ride_id, quote_source, proposed_fare, quote_status, expires_at, created_at, responded_at')
+        .eq('id', row.active_quote_id)
+        .maybeSingle();
+      if (q) {
+        const expiresMs = Date.parse(q.expires_at);
+        const isExpired =
+          q.quote_status === 'EXPIRED' ||
+          (q.quote_status === 'PENDING_RESPONSE' && !Number.isNaN(expiresMs) && expiresMs <= Date.now());
+        activeQuote = {
+          id: q.id,
+          quote_source: q.quote_source,
+          proposed_fare: Number(q.proposed_fare),
+          quote_status: q.quote_status,
+          expires_at: q.expires_at,
+          created_at: q.created_at,
+          responded_at: q.responded_at,
+          is_expired: isExpired,
+        };
+      }
+    }
+
+    const { data: activeRes } = await supabase
+      .from('driver_quote_reservations')
+      .select('id, driver_id, status, reservation_expires_at')
+      .eq('ride_id', ride.id)
+      .eq('status', 'ACTIVE')
+      .maybeSingle();
+
+    const activeReservation: ActiveReservationProjection | null = activeRes
+      ? {
+          id: activeRes.id,
+          driver_id: activeRes.driver_id,
+          status: activeRes.status,
+          reservation_expires_at: activeRes.reservation_expires_at,
+          is_expired:
+            !Number.isNaN(Date.parse(activeRes.reservation_expires_at)) &&
+            Date.parse(activeRes.reservation_expires_at) <= Date.now(),
+        }
+      : null;
+
+    const effectiveFareStatus =
+      row.fare_status === 'quoted' && activeQuote?.is_expired ? 'expired' : (row.fare_status || 'confirmed');
+
     const enriched: CorporateRideDetails = {
       ...row,
+      effective_fare_status: effectiveFareStatus,
+      active_quote: activeQuote,
+      active_reservation: activeReservation,
       corporate_ticket: corpRecord
         ? {
             id: corpRecord.id,
