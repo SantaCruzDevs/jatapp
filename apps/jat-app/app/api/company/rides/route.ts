@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createClient as createServerClient } from '@/lib/supabase/server';
 import { requireActiveApiUser } from '@/lib/auth/require-active-user';
+import { getUserScopedSupabaseClient } from '@/lib/supabase/user-scoped';
 import { assertPasswordChangeNotRequired } from '@/lib/services/auth-server';
 import {
   createCorporateRide,
@@ -19,25 +19,18 @@ import { resolveLaPazDateRange } from '@/lib/dates/la-paz-range';
  */
 export async function POST(request: NextRequest) {
   try {
-    // 1. Authenticate requester & verify active account / non-revoked JWT
-    const activeCheck = await requireActiveApiUser('api/company/rides');
+    // 1. Authenticate requester & verify active account / non-revoked JWT (Dual Transport)
+    const activeCheck = await requireActiveApiUser('api/company/rides', request);
     if (!activeCheck.ok) return activeCheck.response;
 
-    const supabase = await createServerClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
-
-    if (authErr || !user) {
-      return NextResponse.json(
-        { error: 'Sesión no válida o expirada. Por favor inicie sesión.' },
-        { status: 401 }
-      );
-    }
+    const supabaseUser = await getUserScopedSupabaseClient(
+      activeCheck.ctx.accessToken,
+      activeCheck.ctx.transport,
+      'api/company/rides:POST'
+    );
 
     // 2. Enforce mandatory password change guardrail
-    const pwdCheck = await assertPasswordChangeNotRequired(user.id, supabase);
+    const pwdCheck = await assertPasswordChangeNotRequired(activeCheck.ctx.userId, supabaseUser);
     if (pwdCheck.blocked) {
       return NextResponse.json(
         { error: pwdCheck.error || 'Debe cambiar su contraseña antes de operar en la plataforma.' },
@@ -135,7 +128,7 @@ export async function POST(request: NextRequest) {
       payment_method: paymentMethod,
     };
 
-    const result = await createCorporateRide(user.id, serviceParams);
+    const result = await createCorporateRide(activeCheck.ctx.userId, serviceParams, supabaseUser);
 
     if (result.error || !result.ride) {
       return NextResponse.json(
@@ -187,12 +180,18 @@ export async function POST(request: NextRequest) {
  */
 export async function GET(request: NextRequest) {
   try {
-    const activeCheck = await requireActiveApiUser('api/company/rides');
+    const activeCheck = await requireActiveApiUser('api/company/rides', request);
     if (!activeCheck.ok) {
       return activeCheck.response;
     }
 
-    const context = await getCorporatePortalContext(activeCheck.ctx.userId);
+    const supabaseUser = await getUserScopedSupabaseClient(
+      activeCheck.ctx.accessToken,
+      activeCheck.ctx.transport,
+      'api/company/rides:GET'
+    );
+
+    const context = await getCorporatePortalContext(activeCheck.ctx.userId, supabaseUser);
     if (!context) {
       return NextResponse.json(
         { error: 'Usuario no vinculado a una empresa autorizada.' },
@@ -239,13 +238,17 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const result = await getCompanyRides(context.rootCompanyId, {
-      page,
-      pageSize,
-      status: statusParam as 'all' | 'active' | 'completed' | 'cancelled',
-      search: sp.get('q') || '',
-      dateRange,
-    });
+    const result = await getCompanyRides(
+      context.rootCompanyId,
+      {
+        page,
+        pageSize,
+        status: statusParam as 'all' | 'active' | 'completed' | 'cancelled',
+        search: sp.get('q') || '',
+        dateRange,
+      },
+      supabaseUser
+    );
 
     if (result.error) {
       return NextResponse.json(

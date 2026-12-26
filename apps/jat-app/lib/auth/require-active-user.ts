@@ -128,6 +128,32 @@ export async function requireActiveApiUser(
 
     userId = user.id;
     accessToken = bearerToken;
+
+    // Dual Transport safety: if a Web session cookie is also present simultaneously
+    // with a different identity, reject the request to prevent mixed-context ambiguity.
+    const cookieHeader = req?.headers.get('cookie') || '';
+    if (/(?:^|;\s*)sb-[^=]+=/.test(cookieHeader)) {
+      try {
+        const supabaseServer = await createServerClient();
+        const {
+          data: { user: cookieUser },
+        } = await supabaseServer.auth.getUser();
+        if (cookieUser?.id && cookieUser.id !== user.id) {
+          return {
+            ok: false,
+            response: NextResponse.json(
+              {
+                error: 'Conflicto de autenticación: el token Bearer y la cookie pertenecen a identidades diferentes.',
+                code: 'DUAL_TRANSPORT_IDENTITY_MISMATCH',
+              },
+              { status: 401 }
+            ),
+          };
+        }
+      } catch {
+        // Ignore when called outside Next.js request cookie store (e.g., unit tests).
+      }
+    }
   } else {
     const supabaseServer = await createServerClient();
     const {

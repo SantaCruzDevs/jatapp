@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "bo.motojat.jat_driver",
+      "sha256_cert_fingerprints": [
+        "CB:88:47:4A:26:F5:EF:11:82:D1:41:E9:D0:65:D8:38:B2:B8:3A:E7:DA:16:8D:93:44:B9:B6:0C:F6:29:67:C2"
+      ]
+    }
+  }
+]

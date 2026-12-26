@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import {
   Ride,
@@ -135,9 +136,10 @@ export interface CorporateRideDetails extends CorporateRideProjection {
  * for internal authoritative queries.
  */
 export async function getCorporatePortalContext(
-  userId: string
+  userId: string,
+  supabaseClient?: SupabaseClient
 ): Promise<CorporatePortalContext | null> {
-  const supabase = await createServerClient();
+  const supabase = supabaseClient ?? (await createServerClient());
 
   // 1. Fetch user profile
   const { data: profile } = await supabase
@@ -268,10 +270,12 @@ export async function getCorporatePortalContext(
  */
 export async function createCorporateRide(
   userId: string,
-  params: CreateCorporateRideParams
+  params: CreateCorporateRideParams,
+  supabaseClient?: SupabaseClient
 ): Promise<CreateCorporateRideResult> {
   try {
-    const context = await getCorporatePortalContext(userId);
+    const supabase = supabaseClient ?? (await createServerClient());
+    const context = await getCorporatePortalContext(userId, supabase);
     if (!context) {
       return { ride: null, error: 'Usuario no vinculado a una empresa autorizada.' };
     }
@@ -361,8 +365,6 @@ export async function createCorporateRide(
           'Su empresa no cuenta con un convenio/contrato habilitado para pagos con Ticket. Seleccione Efectivo o QR.',
       };
     }
-
-    const supabase = await createServerClient();
 
     const targetCompanyId = params.company_id?.trim() || company.id;
 
@@ -517,14 +519,15 @@ export interface GetCompanyRidesResult {
  */
 export async function getCompanyRides(
   rootCompanyId: string,
-  options: GetCompanyRidesOptions = {}
+  options: GetCompanyRidesOptions = {},
+  supabaseClient?: SupabaseClient
 ): Promise<GetCompanyRidesResult> {
   const page = Math.max(1, Math.floor(options.page || 1));
   const pageSize = Math.min(50, Math.max(1, Math.floor(options.pageSize || 20)));
   const offset = (page - 1) * pageSize;
 
   try {
-    const supabase = await createServerClient();
+    const supabase = supabaseClient ?? (await createServerClient());
 
     const rawSearch = typeof options.search === 'string' ? options.search.trim() : '';
     const safeTerm = rawSearch.replace(/[,()*%\\]/g, ' ').trim();
@@ -724,7 +727,8 @@ const RIDE_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 export async function getCorporateRideDigitalTicket(
   rideId: string,
   rootCompanyId: string,
-  fallbackCompany?: Pick<Company, 'business_name' | 'trade_name' | 'nit' | 'address'> | null
+  fallbackCompany?: Pick<Company, 'business_name' | 'trade_name' | 'nit' | 'address'> | null,
+  supabaseClient?: SupabaseClient
 ): Promise<GetCorporateRideDigitalTicketResult> {
   const cleanId = typeof rideId === 'string' ? rideId.trim() : '';
   if (!RIDE_UUID_REGEX.test(cleanId)) {
@@ -732,7 +736,7 @@ export async function getCorporateRideDigitalTicket(
   }
 
   try {
-    const supabase = await createServerClient();
+    const supabase = supabaseClient ?? (await createServerClient());
 
     const { data: ride, error: rideErr } = await supabase
       .from('rides')
@@ -843,6 +847,93 @@ export async function getCorporateRideDigitalTicket(
       ticket: null,
       notFound: false,
       error: (err as Error).message || 'Error al construir el comprobante digital.',
+    };
+  }
+}
+
+export interface GetCorporateRideDetailsResult {
+  ride: CorporateRideDetails | null;
+  notFound: boolean;
+  error: string | null;
+}
+
+/**
+ * Retrieves a single corporate ride detail & tracking view strictly via RLS-scoped client.
+ * Never uses service_role and never exposes settlement_id (D-039, D-053).
+ */
+export async function getCorporateRideDetails(
+  rideId: string,
+  rootCompanyId: string,
+  supabaseClient?: SupabaseClient
+): Promise<GetCorporateRideDetailsResult> {
+  const cleanId = typeof rideId === 'string' ? rideId.trim() : '';
+  if (!RIDE_UUID_REGEX.test(cleanId)) {
+    return { ride: null, notFound: true, error: null };
+  }
+
+  try {
+    const supabase = supabaseClient ?? (await createServerClient());
+
+    const { data: ride, error: rideErr } = await supabase
+      .from('rides')
+      .select(
+        `
+        ${CORPORATE_RIDE_SELECT},
+        driver:drivers (
+          id,
+          movil_number,
+          vehicle_type,
+          vehicle_plate,
+          profile:profiles (
+            full_name,
+            phone
+          )
+        )
+      `
+      )
+      .eq('id', cleanId)
+      .eq('root_company_id_snapshot', rootCompanyId)
+      .maybeSingle();
+
+    if (rideErr) {
+      console.error('Error fetching corporate ride details:', rideErr);
+      return { ride: null, notFound: false, error: rideErr.message };
+    }
+
+    if (!ride) {
+      return { ride: null, notFound: true, error: null };
+    }
+
+    const { data: corpRecord } = await supabase
+      .from('corporate_tickets_requester_v')
+      .select('id, ride_id, ticket_code, amount, status')
+      .eq('ride_id', ride.id)
+      .maybeSingle();
+
+    const row = ride as unknown as CorporateRideDetails;
+    const enriched: CorporateRideDetails = {
+      ...row,
+      corporate_ticket: corpRecord
+        ? {
+            id: corpRecord.id,
+            ticket_code: corpRecord.ticket_code,
+            amount: Number(corpRecord.amount),
+            status: corpRecord.status,
+          }
+        : null,
+      operational_unit_type:
+        row.company_id && row.root_company_id_snapshot && row.company_id === row.root_company_id_snapshot
+          ? 'MATRIX'
+          : 'BRANCH',
+    };
+
+    return { ride: enriched, notFound: false, error: null };
+  } catch (err: unknown) {
+    console.error('Excepción en getCorporateRideDetails:', err);
+    return {
+      ride: null,
+      notFound: false,
+      error: (err as Error).message || 'Error al consultar el detalle de la carrera.',
     };
   }
 }
