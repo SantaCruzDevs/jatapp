@@ -47,7 +47,7 @@ class DriverHomeScreen extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 10),
-            const Text('JAT Driver'),
+            const Text('JATapp Mobile'),
           ],
         ),
         actions: [

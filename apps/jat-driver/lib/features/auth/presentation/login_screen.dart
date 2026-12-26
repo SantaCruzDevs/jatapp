@@ -125,13 +125,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         ),
                         const SizedBox(height: 16),
                         const Text(
-                          'JAT Driver',
+                          'JATapp Mobile',
                           textAlign: TextAlign.center,
                           style: AppTextStyles.displayTitle,
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Acceso exclusivo para motoqueros MotoJAT',
+                          'Acceso móvil MotoJAT · Conductores y Empresas',
                           textAlign: TextAlign.center,
                           style: AppTextStyles.bodyMuted,
                         ),

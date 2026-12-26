@@ -9,7 +9,12 @@ import '../features/auth/domain/driver_session.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/must_change_password_screen.dart';
 import '../features/balance/presentation/driver_balance_screen.dart';
+import '../features/corporate/presentation/corporate_digital_ticket_screen.dart';
 import '../features/corporate/presentation/corporate_home_screen.dart';
+import '../features/corporate/presentation/corporate_ride_detail_screen.dart';
+import '../features/corporate/presentation/corporate_ride_request_screen.dart';
+import '../features/corporate/presentation/corporate_rides_list_screen.dart';
+import '../features/corporate/presentation/corporate_shell_screen.dart';
 import '../features/history/presentation/driver_history_screen.dart';
 import '../features/home/presentation/driver_home_screen.dart';
 import '../features/notifications/application/notification_controller.dart';
@@ -73,16 +78,67 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           }
           return '/home';
         case AuthStatus.authenticatedCorporate:
-          if (loc == '/company/home') {
+          if (loc == '/company/request' ||
+              loc == '/company/rides' ||
+              loc == '/company/account' ||
+              loc.startsWith('/company/rides/')) {
             return null;
           }
-          return '/company/home';
+          return '/company/request';
       }
     },
     routes: [
       GoRoute(
         path: '/company/home',
-        builder: (context, state) => const CorporateHomeScreen(),
+        redirect: (_, _) => '/company/request',
+      ),
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) =>
+            CorporateShellScreen(navigationShell: navigationShell),
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/company/request',
+                builder: (context, state) => const CorporateRideRequestScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/company/rides',
+                builder: (context, state) => const CorporateRidesListScreen(),
+                routes: [
+                  GoRoute(
+                    path: ':id',
+                    builder: (context, state) {
+                      final rideId = state.pathParameters['id'] ?? '';
+                      return CorporateRideDetailScreen(rideId: rideId);
+                    },
+                    routes: [
+                      GoRoute(
+                        path: 'ticket',
+                        builder: (context, state) {
+                          final rideId = state.pathParameters['id'] ?? '';
+                          return CorporateDigitalTicketScreen(rideId: rideId);
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/company/account',
+                builder: (context, state) => const CorporateHomeScreen(),
+              ),
+            ],
+          ),
+        ],
       ),
       GoRoute(
         path: '/splash',
@@ -185,7 +241,7 @@ class _SplashScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              const Text('JAT Driver', style: AppTextStyles.headline),
+              const Text('JATapp Mobile', style: AppTextStyles.headline),
               const SizedBox(height: 16),
               const SizedBox(
                 width: 24,

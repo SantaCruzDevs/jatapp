@@ -1,15 +1,27 @@
 import '../../auth/domain/driver_session.dart';
+import 'corporate_ride_models.dart';
 
 class CorporateContextPayload {
   const CorporateContextPayload({
     required this.profile,
-    required this.destinationCount,
-    required this.favoriteDriverCount,
-  });
+    int? destinationCount,
+    int? favoriteDriverCount,
+    this.destinations = const [],
+    this.favoriteDrivers = const [],
+  })  : _destinationCount = destinationCount,
+        _favoriteDriverCount = favoriteDriverCount;
 
   final CorporateProfileInfo profile;
-  final int destinationCount;
-  final int favoriteDriverCount;
+  final int? _destinationCount;
+  final int? _favoriteDriverCount;
+  final List<CorporateDestination> destinations;
+  final List<CorporateFavoriteDriver> favoriteDrivers;
+
+  int get destinationCount => _destinationCount ?? destinations.length;
+  int get favoriteDriverCount => _favoriteDriverCount ?? favoriteDrivers.length;
+
+  List<CorporateFavoriteDriver> get eligibleFavoriteDrivers =>
+      favoriteDrivers.where((d) => d.isEligibleNow).toList(growable: false);
 
   factory CorporateContextPayload.fromJson(
     Map<String, dynamic> json, {
@@ -46,9 +58,21 @@ class CorporateContextPayload {
       );
     }
 
-    final destinations = json['destinations'] as List<dynamic>? ?? const [];
-    final favoriteDrivers =
+    final rawDestinations = json['destinations'] as List<dynamic>? ?? const [];
+    final rawFavoriteDrivers =
         json['favoriteDrivers'] as List<dynamic>? ?? const [];
+
+    final parsedDestinations = rawDestinations
+        .whereType<Map<String, dynamic>>()
+        .map(CorporateDestination.fromJson)
+        .where((d) => d.id.isNotEmpty)
+        .toList(growable: false);
+
+    final parsedFavoriteDrivers = rawFavoriteDrivers
+        .whereType<Map<String, dynamic>>()
+        .map(CorporateFavoriteDriver.fromJson)
+        .where((d) => d.driverId.isNotEmpty)
+        .toList(growable: false);
 
     return CorporateContextPayload(
       profile: CorporateProfileInfo(
@@ -69,8 +93,14 @@ class CorporateContextPayload {
         contractWarning: (json['contractWarning'] as String?)?.trim(),
         tokenValidAfter: tokenValidAfter,
       ),
-      destinationCount: destinations.length,
-      favoriteDriverCount: favoriteDrivers.length,
+      destinationCount: parsedDestinations.isNotEmpty
+          ? parsedDestinations.length
+          : rawDestinations.length,
+      favoriteDriverCount: parsedFavoriteDrivers.isNotEmpty
+          ? parsedFavoriteDrivers.length
+          : rawFavoriteDrivers.length,
+      destinations: parsedDestinations,
+      favoriteDrivers: parsedFavoriteDrivers,
     );
   }
 }

@@ -16,6 +16,7 @@ import 'package:jat_driver/features/auth/domain/driver_session.dart';
 import 'package:jat_driver/features/corporate/data/corporate_bff_service.dart';
 import 'package:jat_driver/features/corporate/data/pending_invitation_store.dart';
 import 'package:jat_driver/features/corporate/domain/corporate_context.dart';
+import 'package:jat_driver/features/corporate/domain/corporate_ride_models.dart';
 import 'package:jat_driver/features/onboarding/application/onboarding_controller.dart';
 import 'package:jat_driver/features/onboarding/data/onboarding_bff_service.dart';
 import 'package:jat_driver/features/onboarding/domain/onboarding_models.dart';
@@ -154,6 +155,69 @@ class _FakeCorporateBffService implements CorporateBffService {
       success: true,
       corporateRole: roleToReturn,
     );
+  }
+
+  @override
+  Future<CorporateRidesPageResult> fetchRides({
+    required String accessToken,
+    int page = 1,
+    int pageSize = 20,
+    String status = 'all',
+    String period = 'all',
+  }) async {
+    return const CorporateRidesPageResult(
+      rides: [],
+      pagination: CorporateRidesPagination(
+        page: 1,
+        pageSize: 20,
+        totalCount: 0,
+        unfilteredTotalCount: 0,
+        totalPages: 1,
+      ),
+    );
+  }
+
+  @override
+  Future<CorporateActiveSyncResult> fetchActiveSync({
+    required String accessToken,
+    String? ifNoneMatch,
+  }) async {
+    return const CorporateActiveSyncResult(notModified: false, rides: []);
+  }
+
+  @override
+  Future<CreateCorporateRideResult> createRide({
+    required String accessToken,
+    required CreateCorporateRideInput input,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<CorporateRide> fetchRideDetail({
+    required String accessToken,
+    required String rideId,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<QuoteResponseResult> respondToQuote({
+    required String accessToken,
+    required String rideId,
+    required String quoteId,
+    required String decision,
+    String? reason,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<CorporateDigitalTicket> fetchDigitalTicket({
+    required String accessToken,
+    required String rideId,
+  }) async {
+    throw UnimplementedError();
   }
 }
 
@@ -485,12 +549,12 @@ void main() {
     await tester.pumpAndSettle();
 
     final router = container.read(appRouterProvider);
-    expect(router.routeInformationProvider.value.uri.path, '/company/home');
+    expect(router.routeInformationProvider.value.uri.path, '/company/request');
 
     // CLIENT_USER cannot navigate to DRIVER route /home
     router.go('/home');
     await tester.pumpAndSettle();
-    expect(router.routeInformationProvider.value.uri.path, '/company/home');
+    expect(router.routeInformationProvider.value.uri.path, '/company/request');
   });
 
   test('14. Google OAuth PKCE + App Link de invitación corporativa', () async {

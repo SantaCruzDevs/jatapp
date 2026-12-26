@@ -80,7 +80,7 @@ class _JatDriverAppState extends ConsumerState<JatDriverApp>
   Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
     return MaterialApp.router(
-      title: 'JAT Driver',
+      title: 'JATapp Mobile',
       theme: AppTheme.dark(),
       darkTheme: AppTheme.dark(),
       themeMode: ThemeMode.dark,
